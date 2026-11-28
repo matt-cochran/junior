@@ -12,11 +12,12 @@
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { join, resolve } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
 import process from 'node:process';
 import { checkCredentialsOnline, type SetupDeps } from './setup.ts';
 import { readDataPolicy, type DataPolicy } from './data-policy.ts';
 import { systemClock, type Clock } from './clock.ts';
+import { gitCommonDir, repoConsentToken, repoStoreDir, repoStoreDirFor } from './repo-scope.ts';
 import {
   requireHuman,
   recordBudgetApproval,
@@ -26,8 +27,8 @@ import {
 export const AUTH_USAGE = [
   'Usage: junior auth set <provider> [--verify]',
   '       junior auth remove <provider>',
-  '       junior auth consent [grant] <provider> [--project <dir>]',
-  '       junior auth consent remove <provider> [--project <dir>]',
+  '       junior auth consent [grant] <provider> [--scope project|repo] [--project <dir>]',
+  '       junior auth consent remove <provider> [--scope project|repo|all] [--project <dir>]',
   '       junior auth consent status [provider] [--project <dir>]',
   '       junior auth budget approve <contract-id> --tokens <n> [--project <dir>]',
 ].join('\n');
@@ -83,9 +84,11 @@ function writeAuthObject(deps: SetupDeps, value: Record<string, unknown>): strin
 // External-context consent
 //
 // A provider handoff can transmit repository source/context outside the local
-// harness. Consent is scoped to one provider and one project; the token binds
-// both. The record lives under the project's runtime-owned `.delivery/` tree so
-// it is inspectable and is never mistaken for a credential.
+// harness. Consent is scoped to one provider and either one project (the
+// checkout's `.delivery/` tree) or one git repository (`<git common dir>/junior/`,
+// shared by every linked worktree of that repository). The token binds the
+// provider to the project path or the repository's common directory. Neither
+// file is ever mistaken for a credential.
 // ---------------------------------------------------------------------------
 
 export const EXTERNAL_CONTEXT_CONSENT_FILE = 'external-context-consent.json';
@@ -98,6 +101,11 @@ export type ExternalContextConsentRecord = {
   model: string | null;
   scope: string[] | null;
   recordedAt: string;
+  /** Where the record lives: one checkout or every worktree of one repository.
+   * Records written before 0.22 have no level and read as `project`. */
+  level?: 'project' | 'repo';
+  /** The git common directory a repository record is bound to, else null. */
+  repository?: string | null;
   /** ADR 0017 R6: sha256 of the canonical policy at consent time. */
   dataPolicyHash?: string | null;
   /** ADR 0017 R6: one-line summary of the policy shown at consent time. */
@@ -110,15 +118,25 @@ export type ExternalContextConsentStatus = {
   provider: string;
   required: true;
   granted: boolean;
-  source: 'project' | null;
+  /** The record that granted consent, or null when none did. */
+  source: 'project' | 'repo' | null;
   token: string | null;
   record: ExternalContextConsentRecord | null;
+  /** The file that granted consent, or the project file when none did. */
   path: string;
   /** Why an existing consent no longer applies, if it was invalidated. */
   reason?: string | null;
+  /** Both candidate records, so status shows each scope's state. */
+  sources?: {
+    project: { path: string | null; present: boolean; valid: boolean; reason: string | null };
+    repo: { path: string | null; repository: string | null; present: boolean; valid: boolean; reason: string | null };
+  };
 };
 
 export type RecordExternalContextConsentOptions = {
+  /** `project` (default) records for this checkout; `repo` records in the git
+   * common directory so every worktree of the repository inherits it. */
+  level?: 'project' | 'repo';
   destination?: string | null;
   model?: string | null;
   scope?: string[] | null;
@@ -128,7 +146,7 @@ export type RecordExternalContextConsentOptions = {
   dataPolicy?: DataPolicy | null;
 };
 
-export const WIDENED_POLICY_REASON = 'data policy widened since consent; run junior auth consent grant <provider> again';
+export const WIDENED_POLICY_REASON = 'data policy widened since consent; run junior auth consent grant <provider> again (or --scope repo to cover every worktree of this repository)';
 
 function canonicalPolicyValue(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -200,8 +218,22 @@ export function policyWidens(previous: DataPolicy | null, next: DataPolicy | nul
   return false;
 }
 
-/** The project-local consent file. The path itself contains no credential. */
-export function externalContextConsentPath(cwd: string): string {
+/** Where a consent record lives: one checkout (`project`) or every worktree of
+ * one git repository (`repo`, stored in the git common directory). */
+export type ConsentScope = 'project' | 'repo';
+
+export const REPO_CONSENT_MOVED_REASON = 'consent recorded for a different repository path; grant again';
+
+/** The consent file for `scope`. The path itself contains no credential. A
+ * repository-scoped path is null outside a git repository. */
+export function externalContextConsentPath(cwd: string): string;
+export function externalContextConsentPath(cwd: string, options: { scope: 'project' }): string;
+export function externalContextConsentPath(cwd: string, options: { scope?: ConsentScope }): string | null;
+export function externalContextConsentPath(cwd: string, options: { scope?: ConsentScope } = {}): string | null {
+  if (options.scope === 'repo') {
+    const store = repoStoreDirFor(cwd);
+    return store ? join(store, EXTERNAL_CONTEXT_CONSENT_FILE) : null;
+  }
   return join(resolve(cwd), '.delivery', EXTERNAL_CONTEXT_CONSENT_FILE);
 }
 
@@ -210,10 +242,11 @@ function consentToken(cwd: string, provider: string): string {
   return `xctx_${digest.slice(0, 32)}`;
 }
 
-function readConsentDocument(cwd: string): { version: number; providers: Record<string, ExternalContextConsentRecord> } {
-  const path = externalContextConsentPath(cwd);
+type ConsentDocument = { version: number; providers: Record<string, ExternalContextConsentRecord> };
+
+function readConsentDocumentAt(path: string | null): ConsentDocument {
   const empty = { version: EXTERNAL_CONTEXT_CONSENT_VERSION, providers: {} as Record<string, ExternalContextConsentRecord> };
-  if (!existsSync(path)) return empty;
+  if (!path || !existsSync(path)) return empty;
   let parsed: any;
   try {
     parsed = JSON.parse(readFileSync(path, 'utf8'));
@@ -233,6 +266,9 @@ function readConsentDocument(cwd: string): { version: number; providers: Record<
       model: typeof value.model === 'string' ? value.model : null,
       scope: Array.isArray(value.scope) ? value.scope.filter((p: unknown): p is string => typeof p === 'string') : null,
       recordedAt: typeof value.recordedAt === 'string' ? value.recordedAt : '',
+      // Records written before repository scope existed are project records.
+      level: value.level === 'repo' ? 'repo' : 'project',
+      repository: typeof value.repository === 'string' ? value.repository : null,
       dataPolicyHash: typeof value.dataPolicyHash === 'string' ? value.dataPolicyHash : null,
       dataPolicySummary: typeof value.dataPolicySummary === 'string' ? value.dataPolicySummary : null,
       dataPolicy: value.dataPolicy && typeof value.dataPolicy === 'object' && !Array.isArray(value.dataPolicy)
@@ -243,73 +279,150 @@ function readConsentDocument(cwd: string): { version: number; providers: Record<
   return { version: EXTERNAL_CONTEXT_CONSENT_VERSION, providers };
 }
 
-function writeConsentDocument(cwd: string, providers: Record<string, ExternalContextConsentRecord>): string {
-  const path = externalContextConsentPath(cwd);
-  mkdirSync(join(resolve(cwd), '.delivery'), { recursive: true });
+function readConsentDocument(cwd: string): ConsentDocument {
+  return readConsentDocumentAt(externalContextConsentPath(cwd));
+}
+
+function writeConsentDocumentAt(path: string, providers: Record<string, ExternalContextConsentRecord>): string {
+  mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify({ version: EXTERNAL_CONTEXT_CONSENT_VERSION, providers }, null, 2)}\n`);
   return path;
 }
 
-/** Record project/provider consent and return the provider/project-bound token. */
+/** Record provider consent at `scope` (default: this project) and return the
+ * bound record. A repository grant needs a git repository and binds its token
+ * to the realpath of the git common directory. */
 export function recordExternalContextConsent(cwd: string, provider: string, options: RecordExternalContextConsentOptions = {}): ExternalContextConsentRecord {
   const key = String(provider ?? '').trim();
   if (!key) throw Error('External-context consent requires a provider');
-  const document = readConsentDocument(cwd);
+  const level: ConsentScope = options.level === 'repo' ? 'repo' : 'project';
+  const repository = level === 'repo' ? gitCommonDir(cwd) : null;
+  if (level === 'repo' && !repository) throw Error('repo scope needs a git repository');
+  const path = level === 'repo' ? join(repoStoreDir(repository as string), EXTERNAL_CONTEXT_CONSENT_FILE) : externalContextConsentPath(cwd);
+  const document = readConsentDocumentAt(path);
   const dataPolicy = options.dataPolicy ?? null;
   const record: ExternalContextConsentRecord = {
     provider: key,
-    token: consentToken(cwd, key),
+    token: level === 'repo' ? repoConsentToken(repository as string, key) : consentToken(cwd, key),
     destination: typeof options.destination === 'string' && options.destination.trim() ? options.destination.trim() : null,
     model: typeof options.model === 'string' && options.model.trim() ? options.model.trim() : null,
     scope: Array.isArray(options.scope) ? options.scope.filter((p): p is string => typeof p === 'string') : null,
     recordedAt: (options.now ?? (options.clock ?? systemClock).date()).toISOString(),
+    level,
+    repository,
     dataPolicyHash: hashDataPolicy(dataPolicy),
     dataPolicySummary: summarizeDataPolicy(dataPolicy),
     dataPolicy: dataPolicy === null ? null : JSON.parse(JSON.stringify(dataPolicy)),
   };
   document.providers[key] = record;
-  writeConsentDocument(cwd, document.providers);
+  writeConsentDocumentAt(path, document.providers);
   return record;
 }
 
-/** Remove project/provider consent; other providers stay untouched. */
-export function removeExternalContextConsent(cwd: string, provider: string): string {
+/** Remove provider consent at `scope` (default: this project; `all` removes
+ * both records). Other providers stay untouched. Returns the project path, or
+ * for `repo` the repository path (null outside git, where nothing is written). */
+export function removeExternalContextConsent(cwd: string, provider: string, options: { scope?: ConsentScope | 'all' } = {}): string | null {
   const key = String(provider ?? '').trim();
-  const document = readConsentDocument(cwd);
-  delete document.providers[key];
-  return writeConsentDocument(cwd, document.providers);
+  const scope = options.scope ?? 'project';
+  let written: string | null = null;
+  if (scope === 'project' || scope === 'all') {
+    const path = externalContextConsentPath(cwd);
+    const document = readConsentDocumentAt(path);
+    delete document.providers[key];
+    written = writeConsentDocumentAt(path, document.providers);
+  }
+  if (scope === 'repo' || scope === 'all') {
+    const path = externalContextConsentPath(cwd, { scope: 'repo' });
+    if (path && existsSync(path)) {
+      const document = readConsentDocumentAt(path);
+      delete document.providers[key];
+      writeConsentDocumentAt(path, document.providers);
+    }
+    if (scope === 'repo') written = path;
+  }
+  return written;
 }
 
-/** Read the recorded decision without granting anything. */
+export type ConsentSourceStatus = {
+  path: string | null;
+  present: boolean;
+  valid: boolean;
+  reason: string | null;
+};
+
+/** Read the recorded decision without granting anything. The project record
+ * is evaluated first, then the repository record; each must still hold under
+ * the CURRENT checkout's data policy (ADR 0017 R6), so a worktree whose branch
+ * widened the policy loses a repository grant only there. A repository record
+ * must also carry the token for this exact common directory. */
 export function readExternalContextConsent(
   cwd: string,
   provider: string,
   options: { dataPolicy?: DataPolicy | null } = {},
 ): ExternalContextConsentStatus {
   const key = String(provider ?? '').trim();
-  const path = externalContextConsentPath(cwd);
-  const record = readConsentDocument(cwd).providers[key] ?? null;
-  let granted = !!record;
-  let reason: string | null = null;
-  if (record?.dataPolicyHash) {
-    // ADR 0017 R6: compare against the current project policy unless the
-    // caller injects one explicitly. A tightening or unchanged policy keeps
-    // consent; a widening policy requires a fresh grant.
-    const current = options.dataPolicy !== undefined ? options.dataPolicy : readDataPolicy(cwd);
-    if (hashDataPolicy(current) !== record.dataPolicyHash && policyWidens(record.dataPolicy ?? null, current)) {
-      granted = false;
-      reason = WIDENED_POLICY_REASON;
-    }
+  let current: DataPolicy | null | undefined;
+  const currentPolicy = (): DataPolicy | null => {
+    if (current === undefined) current = options.dataPolicy !== undefined ? options.dataPolicy : readDataPolicy(cwd);
+    return current;
+  };
+  const widened = (record: ExternalContextConsentRecord): boolean => {
+    if (!record.dataPolicyHash) return false;
+    // A tightening or unchanged policy keeps consent; a widening one needs a
+    // fresh grant.
+    const policy = currentPolicy();
+    return hashDataPolicy(policy) !== record.dataPolicyHash && policyWidens(record.dataPolicy ?? null, policy);
+  };
+
+  const projectPath = externalContextConsentPath(cwd);
+  const projectRecord = readConsentDocumentAt(projectPath).providers[key] ?? null;
+  const project: ConsentSourceStatus = { path: projectPath, present: !!projectRecord, valid: false, reason: null };
+  if (projectRecord) {
+    // Project records keep their 0.21 semantics: a record is trusted by its
+    // location, and its token is checked only when a run presents one.
+    if (widened(projectRecord)) project.reason = WIDENED_POLICY_REASON;
+    else project.valid = true;
   }
-  return { provider: key, required: true, granted, source: record ? 'project' : null, token: record?.token ?? null, record, path, reason };
+
+  const repository = gitCommonDir(cwd);
+  const repoPath = repository ? join(repoStoreDir(repository), EXTERNAL_CONTEXT_CONSENT_FILE) : null;
+  const repoRecord = repoPath ? readConsentDocumentAt(repoPath).providers[key] ?? null : null;
+  const repo: ConsentSourceStatus & { repository: string | null } = { path: repoPath, repository, present: !!repoRecord, valid: false, reason: null };
+  if (repoRecord && repository) {
+    if (repoRecord.token !== repoConsentToken(repository, key)) repo.reason = REPO_CONSENT_MOVED_REASON;
+    else if (widened(repoRecord)) repo.reason = WIDENED_POLICY_REASON;
+    else repo.valid = true;
+  }
+
+  const source: 'project' | 'repo' | null = project.valid ? 'project' : repo.valid ? 'repo' : null;
+  const record = source === 'project' ? projectRecord : source === 'repo' ? repoRecord : (projectRecord ?? repoRecord);
+  const path = source === 'repo' ? (repoPath as string) : projectPath;
+  const reason = source ? null : (project.reason ?? repo.reason ?? null);
+  return {
+    provider: key,
+    required: true,
+    granted: source !== null,
+    source,
+    token: record?.token ?? null,
+    record,
+    path,
+    reason,
+    sources: { project, repo },
+  };
 }
 
-/** True only when `token` was issued for this exact provider and project. */
+/** True only when `token` was issued for this exact provider and either this
+ * project or this checkout's git repository. */
 export function verifyExternalContextConsentToken(cwd: string, provider: string, token: string): boolean {
   const key = String(provider ?? '').trim();
   if (!token || !key) return false;
   const record = readConsentDocument(cwd).providers[key];
-  return !!record && record.token === token && token === consentToken(cwd, key);
+  if (record && record.token === token && token === consentToken(cwd, key)) return true;
+  const repository = gitCommonDir(cwd);
+  if (!repository) return false;
+  const repoRecord = readConsentDocumentAt(join(repoStoreDir(repository), EXTERNAL_CONTEXT_CONSENT_FILE)).providers[key];
+  return !!repoRecord && repoRecord.token === token && token === repoConsentToken(repository, key);
 }
 
 const PROVIDER_ENV_KEYS: Record<string, string[]> = {
@@ -363,7 +476,7 @@ export function doctorExternalContextAuthorization(project: string, provider: st
     authorized,
     readyForDelegation: runtimeReady && authorized,
     authorization,
-    reason: !runtimeReady ? 'runtime is not ready' : (authorized ? 'runtime ready and external-context egress authorized' : 'runtime ready but external-context egress is not authorized; run `junior auth consent <provider>`'),
+    reason: !runtimeReady ? 'runtime is not ready' : (authorized ? 'runtime ready and external-context egress authorized' : 'runtime ready but external-context egress is not authorized; run `junior auth consent grant <provider>` (or --scope repo to cover every worktree of this repository)'),
   };
 }
 
@@ -520,6 +633,7 @@ function runRemove(rest: string[], deps: SetupDeps): number {
 interface ConsentArgs {
   project: string;
   token?: string;
+  scope?: string;
   positional: string[];
   error?: string;
 }
@@ -527,6 +641,7 @@ interface ConsentArgs {
 function parseConsentArgs(rest: string[]): ConsentArgs {
   let project = process.cwd();
   let token: string | undefined;
+  let scope: string | undefined;
   const positional: string[] = [];
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
@@ -534,10 +649,12 @@ function parseConsentArgs(rest: string[]): ConsentArgs {
     if (arg.startsWith('--project=')) { project = arg.slice('--project='.length); continue; }
     if (arg === '--token') { token = rest[++i]; continue; }
     if (arg.startsWith('--token=')) { token = arg.slice('--token='.length); continue; }
-    if (arg.startsWith('-')) return { project, token, positional, error: `Unknown option for auth consent: ${arg}\n${AUTH_USAGE}` };
+    if (arg === '--scope') { scope = rest[++i] ?? ''; continue; }
+    if (arg.startsWith('--scope=')) { scope = arg.slice('--scope='.length); continue; }
+    if (arg.startsWith('-')) return { project, token, scope, positional, error: `Unknown option for auth consent: ${arg}\n${AUTH_USAGE}` };
     positional.push(arg);
   }
-  return { project, token, positional };
+  return { project, token, scope, positional };
 }
 
 function consentAction(positional: string[]): 'set' | 'remove' | 'status' {
@@ -553,8 +670,13 @@ function printConsentStatus(project: string, provider: string): number {
   if (provider) {
     process.stdout.write(`${JSON.stringify(readExternalContextConsent(project, provider), null, 2)}\n`);
   } else {
-    const document = readConsentDocument(project);
-    process.stdout.write(`${JSON.stringify({ path: externalContextConsentPath(project), providers: Object.keys(document.providers).sort() }, null, 2)}\n`);
+    const repository = gitCommonDir(project);
+    const repoPath = externalContextConsentPath(project, { scope: 'repo' });
+    const projectPath = externalContextConsentPath(project);
+    process.stdout.write(`${JSON.stringify({
+      project: { path: projectPath, providers: Object.keys(readConsentDocumentAt(projectPath).providers).sort() },
+      repo: { path: repoPath, repository, providers: Object.keys(readConsentDocumentAt(repoPath).providers).sort() },
+    }, null, 2)}\n`);
   }
   return 0;
 }
@@ -564,32 +686,62 @@ function humanApprovalOptions(deps: SetupDeps): HumanApprovalOptions {
   return { ...injected, env: injected.env ?? deps.env ?? process.env };
 }
 
+/** Validate `--scope` for the consent action: grant takes project|repo,
+ * remove also takes all, and status shows both scopes and takes none. */
+function consentScope(action: 'set' | 'remove' | 'status', scope: string | undefined): { scope: ConsentScope | 'all'; error?: string } {
+  if (scope === undefined) return { scope: 'project' };
+  if (action === 'status') return { scope: 'project', error: `auth consent status shows every scope and takes no --scope\n${AUTH_USAGE}` };
+  const allowed = action === 'remove' ? ['project', 'repo', 'all'] : ['project', 'repo'];
+  if (!allowed.includes(scope)) return { scope: 'project', error: `auth consent ${action === 'set' ? 'grant' : 'remove'} --scope must be ${allowed.join('|')}\n${AUTH_USAGE}` };
+  return { scope: scope as ConsentScope | 'all' };
+}
+
 async function runConsent(rest: string[], deps: SetupDeps = {}): Promise<number> {
   const parsed = parseConsentArgs(rest);
   if (parsed.error) return fail(parsed.error);
   const { project, token, positional } = parsed;
   if (!project) return fail(AUTH_USAGE);
   const resolvedAction = consentAction(positional);
+  const scoped = consentScope(resolvedAction, parsed.scope);
+  if (scoped.error) return fail(scoped.error);
+  const scope = scoped.scope;
   const provider = positional[0] ?? '';
   if (resolvedAction === 'status') return printConsentStatus(project, provider);
   if (positional.length !== 1 || !provider) return fail(AUTH_USAGE);
   let dataPolicy: DataPolicy | null = null;
   try {
     if (resolvedAction === 'remove') {
-      removeExternalContextConsent(project, provider);
+      // Removing consent narrows where repository text may go; it stays ungated.
+      removeExternalContextConsent(project, provider, { scope });
     } else {
+      const level: ConsentScope = scope === 'repo' ? 'repo' : 'project';
+      const repository = level === 'repo' ? gitCommonDir(project) : null;
+      if (level === 'repo' && !repository) throw Error(`repo scope needs a git repository: ${resolve(project)} is not inside one`);
       // A grant changes where repository text may go; an agent cannot grant it
       // for the human. A refusal records nothing.
-      const action = `junior auth consent grant ${provider} --project ${project}`;
-      await requireHuman(action, humanApprovalOptions(deps));
+      const action = level === 'repo'
+        ? `junior auth consent grant ${provider} --scope repo --project ${project}`
+        : `junior auth consent grant ${provider} --project ${project}`;
+      const detail = level === 'repo'
+        ? `This covers every worktree of the repository at ${repository}.`
+        : undefined;
+      await requireHuman(action, { ...humanApprovalOptions(deps), ...(detail ? { detail } : {}) });
       dataPolicy = readDataPolicy(project);
-      recordExternalContextConsent(project, provider, { ...(token ? { scope: [token] } : {}), dataPolicy });
+      recordExternalContextConsent(project, provider, { level, ...(token ? { scope: [token] } : {}), dataPolicy });
     }
   } catch (err) {
     return fail(err instanceof Error ? err.message : String(err));
   }
-  const status = readExternalContextConsent(project, provider, { dataPolicy });
-  process.stdout.write(`${JSON.stringify({ ...status, dataPolicySummary: status.record?.dataPolicySummary ?? null, removed: resolvedAction === 'remove' }, null, 2)}\n`);
+  const status = readExternalContextConsent(project, provider, resolvedAction === 'remove' ? {} : { dataPolicy });
+  const removed = resolvedAction === 'remove';
+  process.stdout.write(`${JSON.stringify({
+    ...status,
+    dataPolicySummary: status.record?.dataPolicySummary ?? null,
+    removed,
+    scope,
+    // Removing one scope must not hide a grant that still applies from the other.
+    ...(removed ? { stillGranted: status.granted ? { source: status.source } : null } : {}),
+  }, null, 2)}\n`);
   return 0;
 }
 

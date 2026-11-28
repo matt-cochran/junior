@@ -56,6 +56,9 @@ export type HumanApprovalOptions = {
   prompt?: HumanPrompt;
   /** Injectable entropy for the six-character display code. */
   randomCode?: () => string;
+  /** One extra line shown in the terminal prompt (for example, what a
+   * repository-scoped grant covers). It never changes the refusal's command. */
+  detail?: string;
 };
 
 /** A stable six-character code. Letters and digits avoid shell escaping and
@@ -95,7 +98,8 @@ export async function requireHuman(action: string, options: HumanApprovalOptions
   if (!/^[A-Za-z0-9]{6}$/.test(token)) throw Error('Human approval codes must be six letters or digits');
   if (!isTTY) return token;
   const prompt = options.prompt ?? terminalPrompt;
-  const answer = String(await prompt(`Human approval required for ${action}\nEnter code ${token}: `)).trim();
+  const detail = typeof options.detail === 'string' && options.detail.trim() ? `${options.detail.trim()}\n` : '';
+  const answer = String(await prompt(`Human approval required for ${action}\n${detail}Enter code ${token}: `)).trim();
   if (answer.toUpperCase() !== token.toUpperCase()) {
     throw new HumanApprovalError(`${action} was not approved: the typed code did not match. Nothing was recorded.`);
   }

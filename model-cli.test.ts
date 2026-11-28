@@ -13,7 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { adoptModelUpdates, applyUpgrades, planUpgrades, runModelCommand } from './model-cli.ts';
@@ -548,4 +548,90 @@ test('junior handoff accepts --approve-model', () => {
     env: { ...process.env, JUNIOR_NO_UPDATE_CHECK: '1' },
   });
   assert.equal(JSON.parse(res.stdout).outcome, 'simulation_passed');
+});
+
+// --- model approve / revoke --scope repo -------------------------------------
+
+function gitRun(cwd: string, args: string[]): void {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key];
+  const result = spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=tester', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env });
+  if (result.status !== 0) throw Error(`git ${args.join(' ')} failed: ${result.stderr}`);
+}
+
+function gitWorkdir(): string {
+  const dir = realpathSync(workdir());
+  gitRun(dir, ['init', '-q']);
+  writeFileSync(join(dir, 'a.txt'), 'a\n');
+  gitRun(dir, ['add', 'a.txt']);
+  gitRun(dir, ['commit', '-q', '-m', 'init']);
+  return dir;
+}
+
+function linkedWorktree(main: string): string {
+  const path = join(realpathSync(workdir()), 'wt');
+  gitRun(main, ['worktree', 'add', '-q', '--detach', path]);
+  return path;
+}
+
+const typedCode = { isTTY: true, prompt: (question: string) => /Enter code ([A-Z0-9]{6})/.exec(question)?.[1] ?? '' };
+const agentShell = { env: { CLAUDECODE: '1' }, isTTY: false };
+
+test('model approve --scope repo by a human is reported in a linked worktree status', async () => {
+  const main = gitWorkdir();
+  await runModelCommand(['approve', 'long-horizon', '--scope', 'repo'], { cwd: main, env: tempEnv(), humanApproval: typedCode });
+  const { result } = await runModelCommand(['status', '--offline'], { cwd: linkedWorktree(main), env: tempEnv() });
+  assert.deepEqual(result.repoApproved, ['long-horizon']);
+});
+
+test('model approve --scope repo leaves the project approved list unchanged', async () => {
+  const main = gitWorkdir();
+  await runModelCommand(['approve', 'long-horizon', '--scope', 'repo'], { cwd: main, env: tempEnv(), humanApproval: typedCode });
+  const { result } = await runModelCommand(['status', '--offline'], { cwd: main, env: tempEnv() });
+  assert.deepEqual(result.approved, []);
+});
+
+test('model approve --scope repo refuses an agent without a human terminal', async () => {
+  const main = gitWorkdir();
+  const { result } = await runModelCommand(['approve', 'long-horizon', '--scope', 'repo'], { cwd: main, env: tempEnv(), humanApproval: agentShell });
+  assert.match(result.error, /E_HUMAN_APPROVAL_REQUIRED/);
+});
+
+test('model approve --scope repo writes no store when an agent is refused', async () => {
+  const main = gitWorkdir();
+  await runModelCommand(['approve', 'long-horizon', '--scope', 'repo'], { cwd: main, env: tempEnv(), humanApproval: agentShell });
+  assert.equal(existsSync(join(main, '.git', 'junior', 'model-approvals.json')), false);
+});
+
+test('model approve --scope repo with a mistyped code exits 1', async () => {
+  const main = gitWorkdir();
+  const { exitCode } = await runModelCommand(['approve', 'long-horizon', '--scope', 'repo'], { cwd: main, env: tempEnv(), humanApproval: { isTTY: true, prompt: () => 'WRONG1' } });
+  assert.equal(exitCode, 1);
+});
+
+test('model approve --scope repo still refuses a frontier model id', async () => {
+  const main = gitWorkdir();
+  const { result } = await runModelCommand(['approve', 'anthropic/claude-sonnet-4', '--scope', 'repo'], { cwd: main, env: tempEnv(), humanApproval: typedCode });
+  assert.match(result.error, /Refusing to approve/);
+});
+
+test('model approve --scope repo outside a git repository exits 1', async () => {
+  const { exitCode } = await runModelCommand(['approve', 'long-horizon', '--scope', 'repo'], { cwd: workdir(), env: tempEnv(), humanApproval: typedCode });
+  assert.equal(exitCode, 1);
+});
+
+test('model revoke --scope repo from a linked worktree removes the repository approval', async () => {
+  const main = gitWorkdir();
+  await runModelCommand(['approve', 'long-horizon', '--scope', 'repo'], { cwd: main, env: tempEnv(), humanApproval: typedCode });
+  await runModelCommand(['revoke', 'long-horizon', '--scope', 'repo'], { cwd: linkedWorktree(main), env: tempEnv(), humanApproval: agentShell });
+  const { result } = await runModelCommand(['status', '--offline'], { cwd: main, env: tempEnv() });
+  assert.deepEqual(result.repoApproved, []);
+});
+
+test('model approve rejects an unknown --scope value', async () => {
+  await assert.rejects(runModelCommand(['approve', 'long-horizon', '--scope', 'all'], { cwd: gitWorkdir(), env: tempEnv() }), /--scope must be project or repo/);
+});
+
+test('model status rejects --scope', async () => {
+  await assert.rejects(runModelCommand(['status', '--scope', 'repo'], { cwd: gitWorkdir(), env: tempEnv() }), /Unknown option for model status: --scope/);
 });

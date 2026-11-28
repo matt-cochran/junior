@@ -336,10 +336,21 @@ Consent changes use the same human rule. `junior auth consent grant <provider> -
 the human check; if it is refused, nothing is recorded and Junior prints the exact command for the human to
 run in their own terminal.
 
+Consent and model approvals can also be granted once for a whole repository. `junior auth consent grant
+<provider> --scope repo` and `junior model approve <key> --scope repo` go through the same human check (the
+prompt names the repository they cover) and record in the git common directory, `<common>/junior/`, which
+every linked worktree of the repository shares and which git never commits, pushes or clones. A separate clone
+or fork therefore starts empty, and a copied or moved repository fails closed because each record's token
+binds the common directory's realpath. A project record still takes precedence over a repository record.
+
 The approval files themselves are closed to agents. The Pi guard blocks a worker `write` or `edit` of
 `.junior/budget-approvals.json` or `.delivery/external-context-consent.json` (in the execution checkout or the
-source root) and any worker bash command that names either file; reading them stays allowed. `junior setup --yes`
-adds the matching Claude Code `Edit(...)` deny rules, and `junior doctor` reports them as outdated until it has.
+source root), or of anything under a repository store `<git common dir>/junior/` (resolved for both roots, so a
+linked worktree is covered), and any worker bash command that names `budget-approvals.json`,
+`external-context-consent.json`, `model-approvals.json`, a `.git/junior` path or the absolute repository store
+directory; reading them stays allowed. `junior setup --yes` adds the matching Claude Code `Edit(...)` deny rules
+(including `Edit(./.git/junior/**)` and the absolute `Edit(//**/junior/...)` forms for a linked worktree's common
+directory), and `junior doctor` reports them as outdated until it has.
 
 #### Contract lint
 

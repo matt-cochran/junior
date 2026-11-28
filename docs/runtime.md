@@ -654,7 +654,8 @@ compatibility. Repeated per-event stop reasons are deduplicated into
 Typed stop reasons add one line each to the summary:
 
 - `consent_required`: the `junior auth consent grant <provider> --project <cwd>`
-  command to run, or set `externalContextConsent`;
+  command to run (or `--scope repo` to cover every worktree of the
+  repository), or set `externalContextConsent`;
 - `check_timeout`: which check was killed and after how many ms (raise
   `execution.checkTimeoutMs`);
 - `budget_exceeded`: the limit that was hit;

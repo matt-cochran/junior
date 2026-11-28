@@ -177,7 +177,7 @@ define a `litellm` provider in Pi's `models.json`. See
   supports other file names such as `ADR-001-title.md`, and detected folders
   keep their real case. `junior init` and `junior update` write the checkpoints
   into a managed `<junior>` block in `CLAUDE.md` and `AGENTS.md`.
-- **[Where your code goes](docs/data-destination.md)** — consent, the model
+- **[Where your code goes](docs/data-destination.md)** — consent (per checkout, or once for every worktree of a repository), the model
   policy and `models.dataPolicy`: which OpenRouter providers and regions may
   process your requests, failing closed before any spend.
 - **[Releasing](docs/releasing.md)** — packing, publishing and trusted-publisher
