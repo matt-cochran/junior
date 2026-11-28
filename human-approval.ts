@@ -11,7 +11,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import process from 'node:process';
 import { systemClock, type Clock } from './clock.ts';
@@ -59,7 +59,72 @@ export type HumanApprovalOptions = {
   /** One extra line shown in the terminal prompt (for example, what a
    * repository-scoped grant covers). It never changes the refusal's command. */
   detail?: string;
+  /** Strict mode for approvals that widen a whole repository: refuse an agent
+   * marker even with a terminal (an agent can allocate a pseudo-terminal and
+   * type the shown code back), refuse when an ancestor process is an agent
+   * (an agent can strip its own markers), and refuse without a terminal even
+   * in a non-agent shell. */
+  requireTerminal?: boolean;
+  /** Injectable process ancestry (nearest parent first). Defaults to the
+   * Linux /proc tree; elsewhere it is empty. */
+  ancestors?: () => AncestorProcess[];
 };
+
+/** One ancestor of the current process: its argv and, when readable, its
+ * initial environment. */
+export type AncestorProcess = { pid: number; argv: string[]; env: Record<string, string> | null };
+
+/** Agent executables recognised in an ancestor's argv[0] or script path. */
+const AGENT_EXECUTABLES = new Set(['claude', 'codex', 'pi', 'cursor-agent']);
+const AGENT_SCRIPT = /(?:@anthropic-ai[\\/]claude-code|@openai[\\/]codex|pi-coding-agent|cursor-agent)(?:[\\/]|$)/;
+
+function parseEnviron(raw: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const entry of raw.split('\0')) {
+    const at = entry.indexOf('=');
+    if (at > 0) env[entry.slice(0, at)] = entry.slice(at + 1);
+  }
+  return env;
+}
+
+/** The ancestors of this process from /proc, nearest parent first. Stops at
+ * pid 1, at an unreadable entry, or after 64 levels. Empty off Linux. */
+export function procAncestors(startPid: number = process.ppid, procRoot = '/proc'): AncestorProcess[] {
+  const out: AncestorProcess[] = [];
+  let pid = startPid;
+  for (let depth = 0; depth < 64 && pid > 1; depth++) {
+    let stat: string;
+    let argv: string[];
+    try {
+      stat = readFileSync(join(procRoot, String(pid), 'stat'), 'utf8');
+      argv = readFileSync(join(procRoot, String(pid), 'cmdline'), 'utf8').split('\0').filter(Boolean);
+    } catch {
+      break;
+    }
+    let env: Record<string, string> | null = null;
+    try { env = parseEnviron(readFileSync(join(procRoot, String(pid), 'environ'), 'utf8')); } catch { env = null; }
+    out.push({ pid, argv, env });
+    // The command name is parenthesised and may contain spaces; ppid follows it.
+    const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+    if (!Number.isInteger(ppid) || ppid === pid) break;
+    pid = ppid;
+  }
+  return out;
+}
+
+/** A description of the first agent ancestor, or null. An agent cannot strip
+ * the environment or rename the executable of a process above it. */
+export function agentAncestor(ancestors: AncestorProcess[]): string | null {
+  for (const proc of ancestors) {
+    const marker = proc.env ? agentEnvironment(proc.env) : null;
+    if (marker) return `${marker} in ancestor process ${proc.pid}`;
+    const exe = basename(proc.argv[0] ?? '');
+    if (AGENT_EXECUTABLES.has(exe) || proc.argv.slice(0, 2).some((arg) => AGENT_SCRIPT.test(arg))) {
+      return `agent process ${proc.pid} (${exe || proc.argv[1] || 'unknown'})`;
+    }
+  }
+  return null;
+}
 
 /** A stable six-character code. Letters and digits avoid shell escaping and
  * ambiguous lowercase input; the answer is compared case-insensitively. */
@@ -82,13 +147,37 @@ async function terminalPrompt(question: string): Promise<string> {
  * - Agent environment without a TTY: refuse before prompting.
  * - TTY: show a six-character code and accept only that code typed back.
  * - Non-agent, non-TTY: no terminal handshake is possible, but this is not an
- *   agent shell, so the caller may continue with a fresh token.
+ *   agent shell, so the caller may continue with a fresh token (except with
+ *   `requireTerminal`, which also refuses agent ancestry and agent markers
+ *   even on a terminal).
+ *
+ * Detection is a tripwire, not a sandbox: a process running as the same OS
+ * user with unrestricted code execution can still detach itself from its
+ * agent ancestry or write the stores directly.
  */
 export async function requireHuman(action: string, options: HumanApprovalOptions = {}): Promise<string> {
   if (!action || !action.trim()) throw Error('requireHuman needs an action to approve');
   const env = options.env ?? process.env;
   const marker = agentEnvironment(env);
   const isTTY = options.isTTY ?? Boolean(process.stdin.isTTY);
+  if (options.requireTerminal) {
+    if (marker) {
+      throw new HumanApprovalError(
+        `${action} must be approved by a human in their own terminal. Agent shell detected (${marker}); a repository-wide approval is never accepted from an agent shell, with or without a terminal: ${action}`,
+      );
+    }
+    const ancestor = agentAncestor((options.ancestors ?? procAncestors)());
+    if (ancestor) {
+      throw new HumanApprovalError(
+        `${action} must be approved by a human in their own terminal. This command was started under an agent (${ancestor}); run it in a terminal you opened yourself: ${action}`,
+      );
+    }
+    if (!isTTY) {
+      throw new HumanApprovalError(
+        `${action} must be approved by a human at a terminal; no terminal is attached, so the code cannot be typed back. Run it in your own terminal: ${action}`,
+      );
+    }
+  }
   if (marker && !isTTY) {
     throw new HumanApprovalError(
       `${action} must be approved by a human. Agent shell detected (${marker}) without a controlling terminal; run this in your own terminal: ${action}`,

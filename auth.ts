@@ -725,7 +725,9 @@ async function runConsent(rest: string[], deps: SetupDeps = {}): Promise<number>
       const detail = level === 'repo'
         ? `This covers every worktree of the repository at ${repository}.`
         : undefined;
-      await requireHuman(action, { ...humanApprovalOptions(deps), ...(detail ? { detail } : {}) });
+      // A repository grant covers every worktree, so it takes the strict gate:
+      // a real terminal, no agent marker and no agent ancestor.
+      await requireHuman(action, { ...humanApprovalOptions(deps), ...(level === 'repo' ? { detail, requireTerminal: true } : {}) });
       dataPolicy = readDataPolicy(project);
       recordExternalContextConsent(project, provider, { level, ...(token ? { scope: [token] } : {}), dataPolicy });
     }

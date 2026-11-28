@@ -574,7 +574,7 @@ function linkedWorktree(main: string): string {
   return path;
 }
 
-const typedCode = { isTTY: true, prompt: (question: string) => /Enter code ([A-Z0-9]{6})/.exec(question)?.[1] ?? '' };
+const typedCode = { isTTY: true, ancestors: () => [], prompt: (question: string) => /Enter code ([A-Z0-9]{6})/.exec(question)?.[1] ?? '' };
 const agentShell = { env: { CLAUDECODE: '1' }, isTTY: false };
 
 test('model approve --scope repo by a human is reported in a linked worktree status', async () => {
@@ -634,4 +634,48 @@ test('model approve rejects an unknown --scope value', async () => {
 
 test('model status rejects --scope', async () => {
   await assert.rejects(runModelCommand(['status', '--scope', 'repo'], { cwd: gitWorkdir(), env: tempEnv() }), /Unknown option for model status: --scope/);
+});
+
+// --- the real CLI accepts --scope for model approve / revoke ----------------
+
+function runModelCli(args: string[], cwd: string, extra: NodeJS.ProcessEnv = {}) {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...tempEnv(), ...extra };
+  for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key];
+  return spawnSync(process.execPath, [JUNIOR, 'model', ...args], { cwd, encoding: 'utf8', env, input: '' });
+}
+
+test('junior model approve --scope repo reaches the human gate through the CLI', () => {
+  const main = gitWorkdir();
+  writeFileSync(join(main, 'delivery.config.json'), JSON.stringify(modelConfig()));
+  const res = runModelCli(['approve', 'long-horizon', '--scope', 'repo'], main, { CLAUDECODE: '1' });
+  assert.match(res.stdout + res.stderr, /E_HUMAN_APPROVAL_REQUIRED/);
+});
+
+test('junior model approve --scope=repo reaches the human gate through the CLI', () => {
+  const main = gitWorkdir();
+  writeFileSync(join(main, 'delivery.config.json'), JSON.stringify(modelConfig()));
+  const res = runModelCli(['approve', 'long-horizon', '--scope=repo'], main, { CLAUDECODE: '1' });
+  assert.doesNotMatch(res.stdout + res.stderr, /Unknown option/);
+});
+
+test('junior model approve --scope repo through the CLI writes no store for an agent', () => {
+  const main = gitWorkdir();
+  writeFileSync(join(main, 'delivery.config.json'), JSON.stringify(modelConfig()));
+  runModelCli(['approve', 'long-horizon', '--scope', 'repo'], main, { CLAUDECODE: '1' });
+  assert.equal(existsSync(join(main, '.git', 'junior', 'model-approvals.json')), false);
+});
+
+test('junior model revoke --scope repo through the CLI removes the repository approval', async () => {
+  const main = gitWorkdir();
+  writeFileSync(join(main, 'delivery.config.json'), JSON.stringify(modelConfig()));
+  await runModelCommand(['approve', 'long-horizon', '--scope', 'repo'], { cwd: main, env: tempEnv(), humanApproval: typedCode });
+  const res = runModelCli(['revoke', 'long-horizon', '--scope', 'repo'], linkedWorktree(main), { CLAUDECODE: '1' });
+  assert.deepEqual(JSON.parse(res.stdout).repoApproved, []);
+});
+
+test('junior model approve through the CLI rejects an unknown --scope value', () => {
+  const main = gitWorkdir();
+  writeFileSync(join(main, 'delivery.config.json'), JSON.stringify(modelConfig()));
+  const res = runModelCli(['approve', 'long-horizon', '--scope', 'everywhere'], main);
+  assert.match(res.stdout + res.stderr, /--scope must be project or repo/);
 });

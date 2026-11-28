@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import guardBash, { guardBashInput, guardPathAccess, CROSSMATRIX_STORE_REASON, APPROVAL_STORE_REASON, applyAffinityHeader, applyProviderRouting } from './pi-guard.ts';
+import guardBash, { guardBashInput, guardPathAccess, CROSSMATRIX_STORE_REASON, APPROVAL_STORE_REASON, GIT_METADATA_REASON, applyAffinityHeader, applyProviderRouting } from './pi-guard.ts';
 import { spawnSync as guardSpawn } from 'node:child_process';
-import { mkdtempSync as guardTmp, realpathSync as guardRealpath, writeFileSync as guardWrite } from 'node:fs';
+import { mkdtempSync as guardTmp, realpathSync as guardRealpath, symlinkSync as guardSymlink, writeFileSync as guardWrite } from 'node:fs';
 import { tmpdir as guardTmpdir } from 'node:os';
 import { join as guardJoin } from 'node:path';
 
@@ -419,4 +419,54 @@ test('pi guard allows bash that names a longer .git/junior-like directory', () =
 test('pi guard allows bash in a worktree that does not touch the repository store', () => {
   const { exec } = guardRepo();
   assert.equal(guardPathAccess('bash', { command: 'git status' }, {}, exec), null);
+});
+
+// --- symlinked routes and git metadata --------------------------------------
+
+/** A symlink to the source checkout, in a fresh directory. */
+function guardLink(source: string): string {
+  const link = guardJoin(guardRealpath(guardTmp(guardJoin(guardTmpdir(), 'junior-guard-link-'))), 'link');
+  guardSymlink(source, link);
+  return link;
+}
+
+test('pi guard blocks a relative write to the repository store from a symlinked checkout', () => {
+  const { source } = guardRepo();
+  assert.deepEqual(guardPathAccess('write', { path: '.git/junior/model-approvals.json' }, {}, guardLink(source)), { block:true, reason:APPROVAL_STORE_REASON });
+});
+
+test('pi guard blocks a write to the repository store through a symlinked absolute route', () => {
+  const { source, exec } = guardRepo();
+  const path = guardJoin(guardLink(source), '.git', 'junior', 'external-context-consent.json');
+  assert.deepEqual(guardPathAccess('write', { path }, {}, exec), { block:true, reason:APPROVAL_STORE_REASON });
+});
+
+test('pi guard blocks a write to the project consent store from a symlinked checkout', () => {
+  const { source } = guardRepo();
+  assert.deepEqual(guardPathAccess('write', { path: '.delivery/external-context-consent.json' }, {}, guardLink(source)), { block:true, reason:APPROVAL_STORE_REASON });
+});
+
+test('pi guard allows an ordinary write from a symlinked checkout', () => {
+  const { source } = guardRepo();
+  assert.equal(guardPathAccess('write', { path: 'src/a.ts' }, {}, guardLink(source)), null);
+});
+
+test('pi guard blocks a write that rewrites a worktree .git file', () => {
+  const { exec } = guardRepo();
+  assert.deepEqual(guardPathAccess('write', { path: '.git' }, {}, exec), { block:true, reason:GIT_METADATA_REASON });
+});
+
+test('pi guard blocks a write that plants a .git file in a subdirectory', () => {
+  const { exec } = guardRepo();
+  assert.deepEqual(guardPathAccess('write', { path: 'sub/.git' }, {}, exec), { block:true, reason:GIT_METADATA_REASON });
+});
+
+test('pi guard blocks an edit inside the git directory', () => {
+  const { source } = guardRepo();
+  assert.deepEqual(guardPathAccess('edit', { path: '.git/config' }, {}, source), { block:true, reason:GIT_METADATA_REASON });
+});
+
+test('pi guard allows writes to names that only resemble .git', () => {
+  const { exec } = guardRepo();
+  assert.deepEqual(['.github/workflows/ci.yml', '.gitignore', 'vendor/foo.git/README'].map((path) => guardPathAccess('write', { path }, {}, exec)), [null, null, null]);
 });

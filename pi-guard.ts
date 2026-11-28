@@ -10,7 +10,8 @@
 // without loading Pi. Pi loads the default export via `pi -e <path>`.
 // ---------------------------------------------------------------------------
 
-import { resolve, relative, isAbsolute, delimiter } from 'node:path';
+import { resolve, relative, isAbsolute, delimiter, dirname, join, basename, sep } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
 import { COMMAND_PLACEMENT_ERROR, decideCommand, parseCommandPolicy, tokenizeCommand } from './command-policy.ts';
 import { POLICY_GUARD_ERROR, guardCommand, guardRawCommand } from './command-guards.ts';
 import { gitCommonDir, repoStoreDir } from './repo-scope.ts';
@@ -67,14 +68,41 @@ function mentionsStore(command:string):boolean {
  return /(?:^|[\\/\s'"`=])\.crossmatrix(?:[\\/]|(?=$|[\s'";&|)]))/.test(command);
 }
 
+/** `target` with symlinks resolved: the realpath of its nearest existing
+ * ancestor joined with the not-yet-existing remainder. A symlinked checkout
+ * or a symlinked route into the main checkout therefore cannot slip a write
+ * past a path comparison. */
+function realTarget(target:string):string {
+ let head=resolve(target);
+ const tail:string[]=[];
+ for (;;) {
+  try { if (existsSync(head)) return join(realpathSync(head), ...tail); } catch { /* fall through */ }
+  const parent=dirname(head);
+  if (parent === head) return resolve(target);
+  tail.unshift(basename(head));
+  head=parent;
+ }
+}
+
+export const GIT_METADATA_REASON='Junior: workers do not write git metadata (.git files or directories) with write or edit; use git commands for repository changes.';
+
+/** True when a resolved path names a `.git` entry or a path inside one. */
+function insideGitMetadata(target:string):boolean {
+ return target.split(sep).includes('.git');
+}
+
 /** True when `target` resolves to one of the human approval store files under
  * an allowed root, or anywhere inside a repository approval store directory.
  * Only the exact project file is guarded, not a similarly named file in
  * another directory. */
 function insideApprovalStore(target:string, roots:string[], repoDirs:string[]):boolean {
- const resolved=resolve(target);
- for (const root of roots) for (const file of APPROVAL_STORE_FILES) if (resolve(root,file)===resolved) return true;
- for (const dir of repoDirs) if (within(dir, resolved)) return true;
+ const candidates=[resolve(target), realTarget(target)];
+ for (const resolved of candidates) {
+  for (const root of roots) for (const file of APPROVAL_STORE_FILES) {
+   if (resolve(root,file)===resolved || realTarget(resolve(root,file))===resolved) return true;
+  }
+  for (const dir of repoDirs) if (within(dir, resolved)) return true;
+ }
  return false;
 }
 
@@ -125,6 +153,7 @@ export function guardPathAccess(toolName:string, input:any, env:GuardEnv, cwd:st
   const path=input && typeof input === 'object' ? input.path : undefined;
   if (typeof path === 'string' && path.trim() && insideStore(resolve(cwd,path),storeRoots)) return { block:true, reason:CROSSMATRIX_STORE_REASON };
   if (typeof path === 'string' && path.trim() && insideApprovalStore(resolve(cwd,path),storeRoots,repoStoreDirs(storeRoots))) return { block:true, reason:APPROVAL_STORE_REASON };
+  if (typeof path === 'string' && path.trim() && (insideGitMetadata(resolve(cwd,path)) || insideGitMetadata(realTarget(resolve(cwd,path))))) return { block:true, reason:GIT_METADATA_REASON };
   const roots=writeRoots(env);
   if (!roots.length) return null;
   if (typeof path !== 'string' || !path.trim()) return null;

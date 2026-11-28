@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gitCommonDir, readRepoModelApprovals, repoApprovalStoreFiles, updateRepoModelApproval } from './repo-scope.ts';
@@ -117,6 +117,83 @@ test('a malformed .git file resolves to null instead of the parent repository', 
   mkdirSync(nested);
   writeFileSync(join(nested, '.git'), 'not a gitdir pointer\n');
   assert.equal(gitCommonDir(nested), null);
+});
+
+// --- a planted or rewritten .git entry never borrows another repository --------
+
+test('a planted .git file pointing at another repository main .git resolves to null', () => {
+  const a = repo();
+  const b = repo();
+  const sub = join(a, 'sub');
+  mkdirSync(sub);
+  writeFileSync(join(sub, '.git'), `gitdir: ${join(b, '.git')}\n`);
+  assert.equal(gitCommonDir(sub), null);
+});
+
+test('a planted .git file in a plain directory does not reach the approved repository', () => {
+  const b = repo();
+  const other = tmp();
+  writeFileSync(join(other, '.git'), `gitdir: ${join(b, '.git')}\n`);
+  assert.equal(gitCommonDir(other), null);
+});
+
+test('a linked worktree whose .git file is rewritten to another repository resolves to null', () => {
+  const a = repo();
+  const b = repo();
+  const wt = worktree(a);
+  writeFileSync(join(wt, '.git'), `gitdir: ${join(b, '.git')}\n`);
+  assert.equal(gitCommonDir(wt), null);
+});
+
+test('a .git file naming another repository worktree admin dir resolves to null', () => {
+  const b = repo();
+  worktree(b);
+  const admin = join(b, '.git', 'worktrees', readdirSync(join(b, '.git', 'worktrees'))[0]);
+  const other = tmp();
+  writeFileSync(join(other, '.git'), `gitdir: ${admin}\n`);
+  assert.equal(gitCommonDir(other), null);
+});
+
+test('a planted .git file naming another repository submodule resolves to null', () => {
+  const b = repo();
+  const lib = repo();
+  git(b, ['submodule', 'add', '-q', lib, 'lib']);
+  const other = tmp();
+  writeFileSync(join(other, '.git'), `gitdir: ${join(b, '.git', 'modules', 'lib')}\n`);
+  assert.equal(gitCommonDir(other), null);
+});
+
+test('a .git symlink to another repository resolves to null', () => {
+  const b = repo();
+  const other = tmp();
+  symlinkSync(join(b, '.git'), join(other, '.git'));
+  assert.equal(gitCommonDir(other), null);
+});
+
+test('a .git file symlinked to another repository worktree resolves to null', () => {
+  const b = repo();
+  const bwt = worktree(b);
+  const other = tmp();
+  symlinkSync(join(bwt, '.git'), join(other, '.git'));
+  assert.equal(gitCommonDir(other), null);
+});
+
+test('a rewritten worktree .git file restored to its own admin dir resolves again', () => {
+  const a = repo();
+  const wt = worktree(a);
+  const original = gitCommonDir(wt);
+  writeFileSync(join(wt, '.git'), `gitdir: ${join(repo(), '.git')}\n`);
+  const admin = join(a, '.git', 'worktrees', readdirSync(join(a, '.git', 'worktrees'))[0]);
+  writeFileSync(join(wt, '.git'), `gitdir: ${admin}\n`);
+  assert.equal(gitCommonDir(wt), original);
+});
+
+test('a planted .git file does not inherit another repository model approval', () => {
+  const b = repo();
+  updateRepoModelApproval(b, 'long-horizon', 'approve');
+  const other = tmp();
+  writeFileSync(join(other, '.git'), `gitdir: ${join(b, '.git')}\n`);
+  assert.deepEqual(readRepoModelApprovals(other).approved, []);
 });
 
 test('repository approval stores are under the common dir junior directory', () => {

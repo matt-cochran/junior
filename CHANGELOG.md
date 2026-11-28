@@ -38,6 +38,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Pi guard blocks worker `write`/`edit` anywhere in a repository approval
   store and bash that names `model-approvals.json`, a `.git/junior` path or the
   absolute store directory, from the main checkout or any linked worktree.
+  Store paths are compared after resolving symlinks, and worker `write`/`edit`
+  of any `.git` entry (a planted `sub/.git`, a rewritten worktree `.git` file,
+  `.git/config`) is blocked.
+- Repository grants use a strict human check: they refuse an agent marker even
+  on a terminal (so a pseudo-terminal that echoes the code back is refused),
+  refuse when an ancestor process is an agent (Linux `/proc`: agent markers or
+  the `claude`, `codex`, `pi`, `cursor-agent` executables), and refuse a shell
+  with no terminal even without agent markers. Project-scoped grants keep the
+  0.21.0 check.
+- A `.git` file is trusted only when git's back-pointers agree: a linked
+  worktree's admin dir must be under `<common>/worktrees/` with a `gitdir` file
+  naming this checkout, and a submodule's `core.worktree` must name this
+  checkout. A planted, rewritten or symlinked `.git` entry resolves to no
+  repository, so it cannot borrow another repository's grant.
   Claude Code deny rules add `Edit(./.git/junior/**)`,
   `Edit(//**/junior/external-context-consent.json)` and
   `Edit(//**/junior/model-approvals.json)`; `junior doctor` reports existing

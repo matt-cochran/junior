@@ -11,7 +11,8 @@
 // The common directory is resolved from the filesystem only. It never spawns
 // git and deliberately ignores GIT_DIR, GIT_COMMON_DIR and GIT_WORK_TREE, so an
 // agent cannot point the lookup at another store through the environment.
-// Unusual layouts (core.worktree, a GIT_DIR-only setup with no `.git` entry)
+// Unusual layouts (a GIT_DIR-only setup with no `.git` entry, a
+// --separate-git-dir checkout without core.worktree, a symlinked `.git`)
 // resolve to null and fall back to project scope.
 //
 // Records bind to the realpath of the common directory through a sha256
@@ -69,6 +70,10 @@ function realpath(fs: RepoScopeFs, path: string): string {
  *   submodule, which is its own repository).
  * A malformed `.git` entry yields null rather than continuing upward, so a
  * broken nested checkout never borrows its parent repository's approvals.
+ * A `.git` file is trusted only when git's own back-pointers agree with it: a
+ * linked worktree's admin dir must sit under `<common>/worktrees/` and name
+ * this `.git` file, and a submodule's `core.worktree` must name this checkout.
+ * A symlinked `.git` entry yields null.
  */
 export function gitCommonDir(cwd: string, fs: RepoScopeFs = NODE_FS): string | null {
   let dir = realpath(fs, resolve(cwd));
@@ -82,23 +87,57 @@ export function gitCommonDir(cwd: string, fs: RepoScopeFs = NODE_FS): string | n
 }
 
 function commonDirFor(dir: string, entry: string, fs: RepoScopeFs): string | null {
-  if (isDirectory(fs, entry)) return realpath(fs, entry);
+  // A symlinked `.git` (directory or file) could borrow another repository's
+  // common dir; git never creates one, so it resolves to no repository.
+  if (realpath(fs, entry) !== entry) return null;
+  if (isDirectory(fs, entry)) return entry;
   let text: string;
   try { text = fs.readFileSync(entry, 'utf8'); } catch { return null; }
   const match = /^gitdir:\s*(.+?)\s*$/m.exec(text);
   if (!match) return null;
-  const gitdir = resolve(dir, match[1]);
+  const gitdir = realpath(fs, resolve(dir, match[1]));
   if (!fs.existsSync(gitdir) || !isDirectory(fs, gitdir)) return null;
   const commondirFile = join(gitdir, 'commondir');
   if (fs.existsSync(commondirFile)) {
+    // A linked worktree: its admin dir must be <common>/worktrees/<name> and
+    // its `gitdir` back-pointer must name this very `.git` file, so a planted
+    // or rewritten `.git` file cannot claim another repository's worktree.
     let pointer: string;
     try { pointer = fs.readFileSync(commondirFile, 'utf8').trim(); } catch { return null; }
     if (!pointer) return null;
-    const common = resolve(gitdir, pointer);
+    const common = realpath(fs, resolve(gitdir, pointer));
     if (!fs.existsSync(common) || !isDirectory(fs, common)) return null;
-    return realpath(fs, common);
+    if (dirname(gitdir) !== join(common, 'worktrees')) return null;
+    if (backPointer(join(gitdir, 'gitdir'), gitdir, fs) !== entry) return null;
+    return common;
   }
-  return realpath(fs, gitdir);
+  // A submodule (or another separate git dir) is its own repository. Accept it
+  // only when its config's core.worktree names this checkout; a pointer at
+  // another repository's main `.git` (which has no core.worktree) is refused.
+  if (coreWorktree(gitdir, fs) !== dir) return null;
+  return gitdir;
+}
+
+/** The path a worktree admin dir's `gitdir` file names, resolved and
+ * realpathed, or null when it is missing or empty. */
+function backPointer(file: string, gitdir: string, fs: RepoScopeFs): string | null {
+  let text: string;
+  try { text = fs.readFileSync(file, 'utf8').trim(); } catch { return null; }
+  return text ? realpath(fs, resolve(gitdir, text)) : null;
+}
+
+/** The realpathed `core.worktree` of a git dir's config, or null. */
+function coreWorktree(gitdir: string, fs: RepoScopeFs): string | null {
+  let text: string;
+  try { text = fs.readFileSync(join(gitdir, 'config'), 'utf8'); } catch { return null; }
+  let section = '';
+  for (const line of text.split(/\r?\n/)) {
+    const header = /^\s*\[([^\]]+)\]/.exec(line);
+    if (header) { section = header[1].trim().toLowerCase(); continue; }
+    const value = /^\s*worktree\s*=\s*(.+?)\s*$/i.exec(line);
+    if (section === 'core' && value) return realpath(fs, resolve(gitdir, value[1].replace(/^"(.*)"$/, '$1')));
+  }
+  return null;
 }
 
 /** The repository-scoped approval directory under a git common directory. */

@@ -379,6 +379,7 @@ async function runRepoApproval(
         ...(deps.humanApproval ?? {}),
         env: deps.humanApproval?.env ?? env,
         detail: `This approves '${key}' for every worktree of the repository at ${repository}.`,
+        requireTerminal: true,
       });
     } catch (err) {
       return { exitCode: 1, result: { error: err instanceof Error ? err.message : String(err), key, scope: 'repo' } };

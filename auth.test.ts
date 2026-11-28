@@ -621,10 +621,68 @@ test('a repository consent token differs from the project token for the same che
   assert.notEqual(recordExternalContextConsent(main, 'openrouter').token, repoToken);
 });
 
-test('junior auth consent grant --scope repo records consent every worktree inherits', () => {
+/** A human at their own terminal typing the shown code back. */
+const humanTerminal = { isTTY: true, ancestors: () => [], prompt: (question: string) => /Enter code ([A-Z0-9]{6})/.exec(question)?.[1] ?? '' };
+
+test('junior auth consent grant --scope repo records consent every worktree inherits', async () => {
+  const main = gitRepo();
+  await authMain(['consent', 'grant', 'openrouter', '--scope', 'repo', '--project', main], { env: { PI_CODING_AGENT_DIR: workdir() }, humanApproval: humanTerminal } as any);
+  assert.equal(readExternalContextConsent(linkedWorktree(main), 'openrouter').granted, true);
+});
+
+test('junior auth consent grant --scope repo refuses a shell with no terminal and no agent marker', () => {
+  // `env -u CLAUDECODE junior auth consent grant ... </dev/null` must not pass.
+  const main = gitRepo();
+  assert.match(runAuth(['consent', 'grant', 'openrouter', '--scope', 'repo', '--project', main], workdir()).stdout, /E_HUMAN_APPROVAL_REQUIRED/);
+});
+
+test('junior auth consent grant --scope repo writes no file for a shell with no terminal', () => {
   const main = gitRepo();
   runAuth(['consent', 'grant', 'openrouter', '--scope', 'repo', '--project', main], workdir());
-  assert.equal(readExternalContextConsent(linkedWorktree(main), 'openrouter').granted, true);
+  assert.equal(existsSync(repoConsentFile(main)), false);
+});
+
+/** Run the CLI under a pseudo-terminal that echoes the shown code back, as an
+ * agent could. Null when python3 is unavailable. */
+function runInPtyTypingCodeBack(args: string[], env: NodeJS.ProcessEnv): string | null {
+  const script = [
+    'import os, pty, re, sys',
+    'pid, fd = pty.fork()',
+    'if pid == 0:',
+    '    os.execvpe(sys.argv[1], sys.argv[1:], os.environ)',
+    'buf = b""',
+    'typed = False',
+    'while True:',
+    '    try: chunk = os.read(fd, 1024)',
+    '    except OSError: break',
+    '    if not chunk: break',
+    '    buf += chunk',
+    '    m = re.search(rb"Enter code ([A-Z0-9]{6})", buf)',
+    '    if m and not typed:',
+    '        os.write(fd, m.group(1) + b"\\n")',
+    '        typed = True',
+    'os.waitpid(pid, 0)',
+    'sys.stdout.write(buf.decode("utf8", "replace"))',
+  ].join('\n');
+  const result = spawnSync('python3', ['-I', '-c', script, NODE, JUNIOR, 'auth', ...args], { encoding: 'utf8', env, timeout: 30_000 });
+  if (result.error) return null;
+  return result.stdout;
+}
+
+test('junior auth consent grant --scope repo refuses an agent that types the code back through a pseudo-terminal', (t) => {
+  const main = gitRepo();
+  const env = { ...humanEnv(workdir()), CLAUDECODE: '1' };
+  const out = runInPtyTypingCodeBack(['consent', 'grant', 'openrouter', '--scope', 'repo', '--project', main], env);
+  if (out === null) { t.skip('python3 is not available'); return; }
+  assert.equal(existsSync(repoConsentFile(main)), false);
+});
+
+test('a planted .git file does not inherit another repository consent', () => {
+  const approved = gitRepo();
+  recordExternalContextConsent(approved, 'openrouter', { level: 'repo' });
+  const other = realpathSync(workdir());
+  writeFileSync(join(other, '.git'), `gitdir: ${join(approved, '.git')}\n`);
+  assert.equal(readExternalContextConsent(other, 'openrouter').granted, false);
 });
 
 test('junior auth consent grant --scope repo refuses an agent without a human terminal', () => {
@@ -643,7 +701,7 @@ test('a human prompt for a repository grant names the repository it covers', asy
   let shown = '';
   await authMain(['consent', 'grant', 'openrouter', '--scope', 'repo', '--project', main], {
     env: { PI_CODING_AGENT_DIR: workdir() },
-    humanApproval: { isTTY: true, prompt: (question: string) => { shown = question; return /Enter code ([A-Z0-9]{6})/.exec(question)?.[1] ?? ''; } },
+    humanApproval: { isTTY: true, ancestors: () => [], prompt: (question: string) => { shown = question; return /Enter code ([A-Z0-9]{6})/.exec(question)?.[1] ?? ''; } },
   } as any);
   assert.match(shown, new RegExp(`every worktree of the repository at ${join(main, '.git').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
 });
@@ -652,7 +710,7 @@ test('a mistyped code for a repository grant records nothing', async () => {
   const main = gitRepo();
   await authMain(['consent', 'grant', 'openrouter', '--scope', 'repo', '--project', main], {
     env: { PI_CODING_AGENT_DIR: workdir() },
-    humanApproval: { isTTY: true, prompt: () => 'WRONG1' },
+    humanApproval: { isTTY: true, ancestors: () => [], prompt: () => 'WRONG1' },
   } as any);
   assert.equal(existsSync(repoConsentFile(main)), false);
 });
