@@ -94,7 +94,10 @@ export function inspectCallRouting(cwd: string, env: NodeJS.ProcessEnv = process
   } catch (cause) {
     error = {code: cause instanceof GatewayError ? cause.code : 'data_policy_unsatisfied', message: cause instanceof Error ? cause.message : 'Jev routing could not be resolved.'};
   }
-  const warnings: string[] = [];
+  const warnings: string[] = [
+    'The Jev route shown is the project default; an explicit handoff task jev.provider may override it.',
+    'Pi provider endpoint overrides are not inspected here; confirm custom Pi configuration or run receipts before relying on displayed default OpenRouter endpoints.',
+  ];
   if (selected === 'auto') warnings.push('Auto prefers Typesafe when its key resolves, otherwise OpenRouter; pin a provider for a stable destination.');
   if (candidate === 'typesafe' && model.provider === 'openrouter') warnings.push('Direct Jev bypasses OpenRouter account settings, but coding calls still use OpenRouter.');
   if (model.routing === 'auto') warnings.push('The coding route shown is the project default; task overrides or approved model routing may choose another model.');
@@ -116,10 +119,10 @@ export function renderCallRouting(snapshot: CallRouting, priority?: RoutingPrior
   const lines = [
     `Project routing (${snapshot.configPath})`,
     `Coding default: ${coding.provider}/${coding.model} via ${coding.via === 'openrouter' ? 'Pi -> OpenRouter -> upstream provider' : 'Pi provider'}.`,
-    ...(coding.endpoint ? [`Coding endpoint: ${coding.endpoint}`] : []),
+    ...(coding.endpoint ? [`Coding default endpoint: ${coding.endpoint}`] : []),
     coding.upstream,
     `Jev: selected ${jev.provider}; ${jev.status}${jev.resolved ? ` via ${jev.resolved}` : ` (intended ${jev.candidate})`}.`,
-    `Jev endpoint: ${jev.endpoint}; model ${jev.model}; ${jev.transport}.`,
+    `Jev ${jev.candidate === 'openrouter' ? 'default ' : ''}endpoint: ${jev.endpoint}; model ${jev.model}; ${jev.transport}.`,
     `Jev credential source: ${jev.keySource.name ?? 'none configured'} (values hidden).`,
     jev.provider === 'typesafe' ? 'Typesafe is pinned: Jev never falls back to OpenRouter.' : jev.provider === 'openrouter' ? 'OpenRouter is pinned: Jev never switches to Typesafe automatically.' : 'Auto allows a destination change when available credentials change.',
     ...(jev.error ? [`Jev blocked: ${jev.error.message}`] : []),

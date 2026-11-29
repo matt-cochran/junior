@@ -159,6 +159,14 @@ test('human output distinguishes account-wide policy, direct trust, and unchange
   assert.match(output, /not a privacy guarantee/);
 });
 
+test('the report names task-level Jev overrides and uninspected Pi endpoint overrides', (t) => {
+  const {cwd, env} = fixture(t, {jev: {provider: 'typesafe'}});
+  const output = renderCallRouting(inspectCallRouting(cwd, env));
+  assert.match(output, /project default; an explicit handoff task jev.provider may override/);
+  assert.match(output, /Pi provider endpoint overrides are not inspected/);
+  assert.match(output, /Coding default endpoint:/);
+});
+
 test('JSON and human output never expose environment credentials', async (t) => {
   const {cwd, env} = fixture(t);
   const secrets = {TYPESAFE_JEV_API_KEY: 'typesafe-super-secret', OPENROUTER_API_KEY: 'openrouter-super-secret'};

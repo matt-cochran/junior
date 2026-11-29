@@ -16,6 +16,10 @@ junior config routing --priority one-key
 The output names the coding default, Jev's selected and resolved destinations, endpoint, credential
 source name, and any missing-key or policy blocker. It never prints a key or starts Pi or a model call.
 Task overrides and approved model routing can select a coding model other than the project default.
+An explicit handoff task's `jev.provider` can also override the project Jev default. OpenRouter
+endpoints shown are defaults: the report does not load custom Pi provider endpoint overrides. Confirm
+custom Pi configuration or run receipts when you need the effective endpoint. Junior's direct Typesafe
+endpoint comes from its gateway table.
 The `--priority` options only recommend a choice; they do not change configuration.
 
 | Your priority | Jev route | Credentials when coding uses OpenRouter | Main tradeoff |
