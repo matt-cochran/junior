@@ -372,3 +372,19 @@ test('junior matrix analyze --dry-run prints the planned question count', () => 
   const cli = spawnSync(NODE, [JUNIOR, 'matrix', 'analyze', '--input', input, '--dry-run'], { encoding: 'utf8' });
   assert.equal(JSON.parse(cli.stdout).plan.questionCount, 6);
 });
+
+test('a classifier call that stopped with an error raises instead of scoring unknown cells', async () => {
+  const classify: GateClassifier = async () => ({
+    provider: 'openrouter',
+    model: 'typesafe/jev-1.13',
+    answers: {},
+    stopReason: 'error',
+    errorMessage: 'System One API error (403): permitted hostnames only',
+  });
+  await assert.rejects(analyze({ input: INPUT, classify }), /classifier unavailable \(openrouter typesafe\/jev-1\.13\): System One API error \(403\)/);
+});
+
+test('a classifier result without an answers object raises', async () => {
+  const classify: GateClassifier = async () => ({ stopReason: 'stop' });
+  await assert.rejects(analyze({ input: INPUT, classify }), /classifier returned no answers/);
+});

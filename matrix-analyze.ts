@@ -408,6 +408,39 @@ export interface AnalyzeOptions {
 
 const EMPTY_USAGE: AnalysisUsage = { classifierCalls: 0, questions: 0, batches: 0 };
 
+/**
+ * The classifier call itself failed (a provider refusal, an HTTP error, a
+ * non-`stop` stop reason, or no answers object). Such a batch has no judgement
+ * at all, so it is raised instead of being mapped to unknown cells: an unknown
+ * cell means "the model was not confident", and a gate reading a refused call
+ * as that would report every cell uncertain and look like NO_DISCRIMINATION.
+ */
+export class ClassifierUnavailableError extends Error {
+  readonly code = 'classifier_unavailable';
+  readonly provider: string | undefined;
+  readonly model: string | undefined;
+  constructor(detail: string, provider?: string, model?: string) {
+    const via = [provider, model].filter(Boolean).join(' ');
+    super(`classifier unavailable${via ? ` (${via})` : ''}: ${detail}`);
+    this.name = 'ClassifierUnavailableError';
+    this.provider = provider;
+    this.model = model;
+  }
+}
+
+/** Throw when a classifier result carries no judgement; see ClassifierUnavailableError. */
+function assertClassifierAnswered(result: Awaited<ReturnType<GateClassifier>>): void {
+  if (!result || typeof result !== 'object') throw new ClassifierUnavailableError('classifier returned no result');
+  const detail = typeof result.stopReason === 'string' && result.stopReason !== 'stop'
+    ? result.errorMessage || `stopReason=${result.stopReason}`
+    : result.errorMessage
+      ? result.errorMessage
+      : !result.answers || typeof result.answers !== 'object'
+        ? 'classifier returned no answers'
+        : undefined;
+  if (detail !== undefined) throw new ClassifierUnavailableError(detail.replace(/\s+/g, ' ').trim().slice(0, 500), result.provider, result.model);
+}
+
 export async function analyze(options: AnalyzeOptions): Promise<AnalysisResult> {
   const resolved = resolveInput(options.input);
   const batches = planBatches(resolved, options.maxQuestions);
@@ -445,6 +478,7 @@ export async function analyze(options: AnalyzeOptions): Promise<AnalysisResult> 
     for (const planned of batch) questionMap[planned.questionId] = planned.question;
     const criterionOf = new Map(resolved.criteria.map((criterion) => [criterion.id, criterion]));
     const result = await classify({ state: analysisState(resolved, batch), questions: questionMap });
+    assertClassifierAnswered(result);
     questions += batch.length;
     for (const planned of batch) {
       const criterion = criterionOf.get(planned.criterionId);

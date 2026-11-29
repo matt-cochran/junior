@@ -142,6 +142,19 @@ test('an implementation check reads changed files from fake git', async () => {
   assert.equal(latest(root).findings[0].target, 'src/from-git.ts');
 });
 
+test('an implementation check whose classifier call is refused exits 1 and names the provider error', async () => {
+  const root = seed(test);
+  const err = capture();
+  const status = await runAdrCli(['check', '--stage', 'implementation'], {
+    cwd: root,
+    classify: async () => ({answers: {}, stopReason: 'error', errorMessage: 'System One API error (403): data region refused'}),
+    git: fakeGit(['src/changed.ts']),
+    stdout: capture().stdout,
+    stderr: err.stdout,
+  });
+  assert.deepEqual([status, /data region refused/.test(err.text()), existsSync(join(root, '.delivery', 'adr-check', 'latest.json'))], [1, true, false]);
+});
+
 function gitProject(t: {after(fn: () => void): void}): {root: string; git: (args: string[]) => any} {
   const root = seed(t);
   const git = (args: string[]) => spawnSync('git', args, {cwd: root, encoding: 'utf8'});
