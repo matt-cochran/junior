@@ -28,7 +28,7 @@ test('A failed check is an actionable unresolved issue in the manager receipt',(
 
 test('A consent-blocked run summarizes the exact grant command',()=>{
  const receipt=compactHandoff({status:'needs_external_context_consent',sourceCwd:'/work/project',externalContext:{preflight:{provider:'openrouter',authorization:{granted:false}},authorization:{granted:false}},externalContextConsent:{approve:{project:'junior auth consent openrouter --project /work/project'}}});
- assert.ok(receipt.runtime.stopReasonSummary.includes('consent_required: run "junior auth consent grant openrouter --project /work/project" or set externalContextConsent'));
+ assert.ok(receipt.runtime.stopReasonSummary.includes('consent_required: run "junior auth consent grant openrouter --project /work/project" (or --scope repo to cover every worktree of this repository) or set externalContextConsent'));
 });
 
 test('A timed-out check summarizes the configured timeout in milliseconds',()=>{

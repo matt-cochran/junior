@@ -120,7 +120,7 @@ test("companionKeyEnv resolves the OpenRouter key from the auth file", () => {
 
 test("companionKeyEnv resolves the TypeSafe key from the auth file", () => {
   const out = companionKeyEnv(undefined, {}, companionAuth({ typesafe: { type: "api_key", key: "sk-ts-auth" } }));
-  assert.deepEqual(out, { TYPESAFE_JEV_API_KEY: "sk-ts-auth" });
+  assert.deepEqual(out, { TYPESAFE_JEV_API_KEY: "sk-ts-auth", TYPESAFE_API_KEY: "sk-ts-auth" });
 });
 
 test("companionKeyEnv leaves an explicit process key in charge", () => {
@@ -258,4 +258,14 @@ test("a commodity process CPM_LLM_MODEL reaches the cpm child env", () => {
   const req = writeJson(path.join(dir, "req.json"), { tool: "plan.status", arguments: {} });
   runCli(["call", hop, "cpm", req], 30000, { CPM_LLM_MODEL: "qwen/qwen3-coder" });
   assert.equal(readProbeEnv(log).CPM_LLM_MODEL, "qwen/qwen3-coder");
+});
+
+
+test("companionKeyEnv derives the canonical Typesafe name from a hop alias", () => {
+  const out = companionKeyEnv({TYPESAFE_API_KEY:"hop-ts"}, {}, companionAuth({}));
+  assert.equal(out.TYPESAFE_JEV_API_KEY, "hop-ts");
+});
+test("companionKeyEnv derives the companion Typesafe alias from the canonical environment key", () => {
+  const out = companionKeyEnv(undefined, {TYPESAFE_JEV_API_KEY:"env-ts"}, companionAuth({}));
+  assert.equal(out.TYPESAFE_API_KEY, "env-ts");
 });

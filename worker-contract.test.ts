@@ -276,6 +276,37 @@ test('a recorded project consent authorizes the provider handoff', async () => {
  assert.equal(r.status,'simulation_passed');
 });
 
+const consentGit=(cwd:string,args:string[])=>{const env={...process.env};for(const k of Object.keys(env)) if(k.startsWith('GIT_')) delete env[k];const r=spawnSync('git',['-c','user.email=t@example.com','-c','user.name=tester','-c','commit.gpgsign=false',...args],{cwd,encoding:'utf8',env});if(r.status!==0) throw Error(r.stderr);};
+const consentRepo=()=>{const dir=mkdtempSync(join(tmpdir(),'delivery-repo-consent-'));consentGit(dir,['init','-q']);writeFileSync(join(dir,'.gitignore'),'.delivery/\n');consentGit(dir,['add','.gitignore']);consentGit(dir,['commit','-q','-m','init']);return dir;};
+const consentWorktree=(main:string)=>{const path=join(mkdtempSync(join(tmpdir(),'delivery-repo-wt-')),'wt');consentGit(main,['worktree','add','-q','--detach',path]);return path;};
+const consentClone=(main:string)=>{const path=join(mkdtempSync(join(tmpdir(),'delivery-repo-clone-')),'clone');consentGit(tmpdir(),['clone','-q',main,path]);return path;};
+
+test('a recorded repository consent authorizes a handoff from a linked worktree', async () => {
+ const main=consentRepo();
+ recordExternalContextConsent(main,'openrouter',{level:'repo'});
+ const r=await run(task(0,{cwd:consentWorktree(main),externalContextConsent:false}),true);
+ assert.equal(r.status,'simulation_passed');
+});
+
+test('a handoff authorized by a repository consent records the repo source', async () => {
+ const main=consentRepo();
+ recordExternalContextConsent(main,'openrouter',{level:'repo'});
+ const r=await run(task(0,{cwd:consentWorktree(main),externalContextConsent:false}),true);
+ assert.equal(r.externalContext.authorization.source,'repo');
+});
+
+test('a repository consent does not authorize a handoff from a separate clone', async () => {
+ const main=consentRepo();
+ recordExternalContextConsent(main,'openrouter',{level:'repo'});
+ const r=await run(task(0,{cwd:consentClone(main),externalContextConsent:false}),true);
+ assert.equal(r.status,'needs_external_context_consent');
+});
+
+test('a consent stop offers the repository-scoped grant command', async () => {
+ const r=await run(task(0,{externalContextConsent:false}),true);
+ assert.match(r.externalContextConsent.approve.repo,/^junior auth consent grant openrouter --scope repo --project /);
+});
+
 test('a consented run receipt records the external-context authorization source', async () => {
  const r=await run(task(0,{externalContextConsent:true}),true);
  assert.equal(r.externalContext.authorization.source,'run');

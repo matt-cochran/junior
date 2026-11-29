@@ -621,3 +621,15 @@ test('assessPostflight times a hung classifier out on the injected clock',async(
  await p;
  assert.match(out.error,/classifier timed out after 250ms/);
 });
+
+
+test('Task Jev provider overrides the project pin without changing the executor provider',async()=>{
+ const t=task(0,{jev:{mode:'shadow',provider:'openrouter'}});
+ writeFileSync(join(t.cwd,'delivery.config.json'),JSON.stringify({jev:{provider:'typesafe'}}));
+ let piClassifiers=0;
+ const spawnPi=()=>({status:0,stdout:stream({type:'session',id:SESSION_A},assistant(),{type:'agent_settled'}),stderr:''});
+ const jevPi:any=async(modelDef:any)=>{piClassifiers++;return stubClassifier(modelDef);};
+ const r=await run(t,false,{spawnPi,jevPi,gateway:{env:{OPENROUTER_API_KEY:'or-key',TYPESAFE_API_KEY:'ts-key'},readAuthFile:()=>'{}'}});
+ assert.equal(r.jev.gateway,'openrouter');
+ assert.equal(piClassifiers,1);
+});

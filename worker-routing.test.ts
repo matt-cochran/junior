@@ -142,9 +142,9 @@ test('The model-approval request mirrors into result.modelApproval',async()=>{
  const r=await run(task(0,{jev:{mode:'shadow'}}),true,{classify:modelGate('long-horizon',0.9)});
  assert.deepEqual(r.modelApproval,approvalFile(r));
 });
-test('The model-approval request carries both approve commands',async()=>{
+test('The model-approval request carries the run, project and repo approve commands',async()=>{
  const r=await run(task(0,{jev:{mode:'shadow'}}),true,{classify:modelGate('long-horizon',0.9)});
- assert.deepEqual(approvalFile(r).approve,{run:'junior handoff <task> --approve-model long-horizon',project:'junior model approve long-horizon'});
+ assert.deepEqual(approvalFile(r).approve,{run:'junior handoff <task> --approve-model long-horizon',project:'junior model approve long-horizon',repo:'junior model approve long-horizon --scope repo'});
 });
 test('The model-approval request carries the price delta from the local catalog',async()=>{
  const agent=pricedAgent({[COMMODITY_MODEL]:{input:0.03,output:0.08},[ROUTED_MODEL]:{input:0.09,output:0.24}});

@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeProviderKey, setProviderKey, recordExternalContextConsent, removeExternalContextConsent, readExternalContextConsent, verifyExternalContextConsentToken, doctorExternalContextAuthorization, policyWidens, main as authMain } from './auth.ts';
@@ -289,11 +289,11 @@ test('junior --help lists the auth command', () => {
 
 test('junior --help documents auth consent grant, status and remove', () => {
   const result = spawnSync(NODE, [JUNIOR, '--help'], { encoding: 'utf8' });
-  assert.match(result.stdout, /auth consent \[grant\|remove\|status\] <provider> \[--project <dir>\]/);
+  assert.match(result.stdout, /auth consent \[grant\|remove\|status\] <provider> \[--scope project\|repo\|all\] \[--project <dir>\]/);
 });
 
 test('junior auth --help documents consent grant with an optional --project', () => {
-  assert.match(runAuth(['--help'], workdir()).stdout, /auth consent \[grant\] <provider> \[--project <dir>\]/);
+  assert.match(runAuth(['--help'], workdir()).stdout, /auth consent \[grant\] <provider> \[--scope project\|repo\] \[--project <dir>\]/);
 });
 
 test('junior --help stays at twelve lines or fewer', () => {
@@ -432,7 +432,7 @@ test('a widened dataCollection policy invalidates consent', () => {
 test('a widened policy invalidates consent with a re-grant instruction', () => {
   const project = workdir();
   recordExternalContextConsent(project, 'openrouter', { dataPolicy: { regions: ['US'] } });
-  assert.equal(readExternalContextConsent(project, 'openrouter', { dataPolicy: { regions: ['US', 'DE'] } }).reason, 'data policy widened since consent; run junior auth consent grant <provider> again');
+  assert.equal(readExternalContextConsent(project, 'openrouter', { dataPolicy: { regions: ['US', 'DE'] } }).reason, 'data policy widened since consent; run junior auth consent grant <provider> again (or --scope repo to cover every worktree of this repository)');
 });
 
 test('removing the policy after consent invalidates consent', () => {
@@ -459,4 +459,300 @@ test('junior auth consent grant records the effective policy summary', () => {
 
 test('policyWidens counts a newly allowed uncovered path as widening', () => {
   assert.equal(policyWidens({ dataCollection: 'deny' }, { dataCollection: 'deny', allowUncovered: ['typesafe'] }), true);
+});
+
+// --- repository-scoped consent (every worktree of one repository) ----------
+
+function gitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key];
+  return env;
+}
+
+function git(cwd: string, args: string[]): void {
+  const result = spawnSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=tester', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8', env: gitEnv() });
+  if (result.status !== 0) throw Error(`git ${args.join(' ')} failed: ${result.stderr}`);
+}
+
+function gitRepo(): string {
+  const dir = realpathSync(workdir());
+  git(dir, ['init', '-q']);
+  writeFileSync(join(dir, 'a.txt'), 'a\n');
+  git(dir, ['add', 'a.txt']);
+  git(dir, ['commit', '-q', '-m', 'init']);
+  return dir;
+}
+
+function linkedWorktree(main: string): string {
+  const path = join(realpathSync(workdir()), 'wt');
+  git(main, ['worktree', 'add', '-q', '--detach', path]);
+  return path;
+}
+
+function separateClone(main: string): string {
+  const path = join(realpathSync(workdir()), 'clone');
+  git(workdir(), ['clone', '-q', main, path]);
+  return path;
+}
+
+function repoConsentFile(main: string): string {
+  return join(main, '.git', 'junior', 'external-context-consent.json');
+}
+
+test('a repository consent recorded in the main checkout grants a linked worktree', () => {
+  const main = gitRepo();
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo' });
+  assert.equal(readExternalContextConsent(linkedWorktree(main), 'openrouter').granted, true);
+});
+
+test('a repository consent seen from a linked worktree reports the repo source', () => {
+  const main = gitRepo();
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo' });
+  assert.equal(readExternalContextConsent(linkedWorktree(main), 'openrouter').source, 'repo');
+});
+
+test('a project consent recorded in the main checkout does not grant a linked worktree', () => {
+  const main = gitRepo();
+  recordExternalContextConsent(main, 'openrouter');
+  assert.equal(readExternalContextConsent(linkedWorktree(main), 'openrouter').granted, false);
+});
+
+test('a repository consent does not grant a separate clone of the same repository', () => {
+  const main = gitRepo();
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo' });
+  assert.equal(readExternalContextConsent(separateClone(main), 'openrouter').granted, false);
+});
+
+test('a repository consent does not grant another provider', () => {
+  const main = gitRepo();
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo' });
+  assert.equal(readExternalContextConsent(main, 'typesafe').granted, false);
+});
+
+test('a copied repository fails closed on a repository consent', () => {
+  const main = gitRepo();
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo' });
+  const copy = join(realpathSync(workdir()), 'copy');
+  cpSync(main, copy, { recursive: true });
+  assert.equal(readExternalContextConsent(copy, 'openrouter').granted, false);
+});
+
+test('a copied repository explains that the repository consent must be granted again', () => {
+  const main = gitRepo();
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo' });
+  const copy = join(realpathSync(workdir()), 'copy');
+  cpSync(main, copy, { recursive: true });
+  assert.equal(readExternalContextConsent(copy, 'openrouter').reason, 'consent recorded for a different repository path; grant again');
+});
+
+test('a widened policy in one worktree refuses the repository consent there', () => {
+  const main = gitRepo();
+  writeProjectPolicy(main, { zdr: true });
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo', dataPolicy: { zdr: true } });
+  const wt = linkedWorktree(main);
+  writeProjectPolicy(wt, { zdr: false });
+  assert.equal(readExternalContextConsent(wt, 'openrouter').granted, false);
+});
+
+test('a widened policy in one worktree keeps the repository consent in the main checkout', () => {
+  const main = gitRepo();
+  writeProjectPolicy(main, { zdr: true });
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo', dataPolicy: { zdr: true } });
+  writeProjectPolicy(linkedWorktree(main), { zdr: false });
+  assert.equal(readExternalContextConsent(main, 'openrouter').granted, true);
+});
+
+test('a project consent takes precedence over a repository consent', () => {
+  const main = gitRepo();
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo' });
+  recordExternalContextConsent(main, 'openrouter');
+  assert.equal(readExternalContextConsent(main, 'openrouter').source, 'project');
+});
+
+test('a project consent outside git still reports the project source', () => {
+  const dir = workdir();
+  recordExternalContextConsent(dir, 'openrouter');
+  assert.equal(readExternalContextConsent(dir, 'openrouter').source, 'project');
+});
+
+test('recording a repository consent outside git is refused', () => {
+  assert.throws(() => recordExternalContextConsent(workdir(), 'openrouter', { level: 'repo' }), /repo scope needs a git repository/);
+});
+
+test('removing the repository consent revokes it for a linked worktree', () => {
+  const main = gitRepo();
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo' });
+  const wt = linkedWorktree(main);
+  removeExternalContextConsent(wt, 'openrouter', { scope: 'repo' });
+  assert.equal(readExternalContextConsent(wt, 'openrouter').granted, false);
+});
+
+test('removing only the project consent leaves the repository consent granted', () => {
+  const main = gitRepo();
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo' });
+  recordExternalContextConsent(main, 'openrouter');
+  removeExternalContextConsent(main, 'openrouter');
+  assert.equal(readExternalContextConsent(main, 'openrouter').source, 'repo');
+});
+
+test('removing consent at every scope revokes both records', () => {
+  const main = gitRepo();
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo' });
+  recordExternalContextConsent(main, 'openrouter');
+  removeExternalContextConsent(main, 'openrouter', { scope: 'all' });
+  assert.equal(readExternalContextConsent(main, 'openrouter').granted, false);
+});
+
+test('a repository consent token verifies from a linked worktree', () => {
+  const main = gitRepo();
+  const token = recordExternalContextConsent(main, 'openrouter', { level: 'repo' }).token;
+  assert.equal(verifyExternalContextConsentToken(linkedWorktree(main), 'openrouter', token), true);
+});
+
+test('a repository consent token does not verify from a separate clone', () => {
+  const main = gitRepo();
+  const token = recordExternalContextConsent(main, 'openrouter', { level: 'repo' }).token;
+  assert.equal(verifyExternalContextConsentToken(separateClone(main), 'openrouter', token), false);
+});
+
+test('a repository consent token differs from the project token for the same checkout', () => {
+  const main = gitRepo();
+  const repoToken = recordExternalContextConsent(main, 'openrouter', { level: 'repo' }).token;
+  assert.notEqual(recordExternalContextConsent(main, 'openrouter').token, repoToken);
+});
+
+/** A human at their own terminal typing the shown code back. */
+const humanTerminal = { isTTY: true, ancestors: () => [], prompt: (question: string) => /Enter code ([A-Z0-9]{6})/.exec(question)?.[1] ?? '' };
+
+test('junior auth consent grant --scope repo records consent every worktree inherits', async () => {
+  const main = gitRepo();
+  await authMain(['consent', 'grant', 'openrouter', '--scope', 'repo', '--project', main], { env: { PI_CODING_AGENT_DIR: workdir() }, humanApproval: humanTerminal } as any);
+  assert.equal(readExternalContextConsent(linkedWorktree(main), 'openrouter').granted, true);
+});
+
+test('junior auth consent grant --scope repo refuses a shell with no terminal and no agent marker', () => {
+  // `env -u CLAUDECODE junior auth consent grant ... </dev/null` must not pass.
+  const main = gitRepo();
+  assert.match(runAuth(['consent', 'grant', 'openrouter', '--scope', 'repo', '--project', main], workdir()).stdout, /E_HUMAN_APPROVAL_REQUIRED/);
+});
+
+test('junior auth consent grant --scope repo writes no file for a shell with no terminal', () => {
+  const main = gitRepo();
+  runAuth(['consent', 'grant', 'openrouter', '--scope', 'repo', '--project', main], workdir());
+  assert.equal(existsSync(repoConsentFile(main)), false);
+});
+
+/** Run the CLI under a pseudo-terminal that echoes the shown code back, as an
+ * agent could. Null when python3 is unavailable. */
+function runInPtyTypingCodeBack(args: string[], env: NodeJS.ProcessEnv): string | null {
+  const script = [
+    'import os, pty, re, sys',
+    'pid, fd = pty.fork()',
+    'if pid == 0:',
+    '    os.execvpe(sys.argv[1], sys.argv[1:], os.environ)',
+    'buf = b""',
+    'typed = False',
+    'while True:',
+    '    try: chunk = os.read(fd, 1024)',
+    '    except OSError: break',
+    '    if not chunk: break',
+    '    buf += chunk',
+    '    m = re.search(rb"Enter code ([A-Z0-9]{6})", buf)',
+    '    if m and not typed:',
+    '        os.write(fd, m.group(1) + b"\\n")',
+    '        typed = True',
+    'os.waitpid(pid, 0)',
+    'sys.stdout.write(buf.decode("utf8", "replace"))',
+  ].join('\n');
+  const result = spawnSync('python3', ['-I', '-c', script, NODE, JUNIOR, 'auth', ...args], { encoding: 'utf8', env, timeout: 30_000 });
+  if (result.error) return null;
+  return result.stdout;
+}
+
+test('junior auth consent grant --scope repo refuses an agent that types the code back through a pseudo-terminal', (t) => {
+  const main = gitRepo();
+  const env = { ...humanEnv(workdir()), CLAUDECODE: '1' };
+  const out = runInPtyTypingCodeBack(['consent', 'grant', 'openrouter', '--scope', 'repo', '--project', main], env);
+  if (out === null) { t.skip('python3 is not available'); return; }
+  assert.equal(existsSync(repoConsentFile(main)), false);
+});
+
+test('a planted .git file does not inherit another repository consent', () => {
+  const approved = gitRepo();
+  recordExternalContextConsent(approved, 'openrouter', { level: 'repo' });
+  const other = realpathSync(workdir());
+  writeFileSync(join(other, '.git'), `gitdir: ${join(approved, '.git')}\n`);
+  assert.equal(readExternalContextConsent(other, 'openrouter').granted, false);
+});
+
+test('junior auth consent grant --scope repo refuses an agent without a human terminal', () => {
+  const main = gitRepo();
+  assert.match(runAuthAsAgent(['consent', 'grant', 'openrouter', '--scope', 'repo', '--project', main], workdir()).stdout, /E_HUMAN_APPROVAL_REQUIRED/);
+});
+
+test('junior auth consent grant --scope repo writes no file when an agent is refused', () => {
+  const main = gitRepo();
+  runAuthAsAgent(['consent', 'grant', 'openrouter', '--scope', 'repo', '--project', main], workdir());
+  assert.equal(existsSync(repoConsentFile(main)), false);
+});
+
+test('a human prompt for a repository grant names the repository it covers', async () => {
+  const main = gitRepo();
+  let shown = '';
+  await authMain(['consent', 'grant', 'openrouter', '--scope', 'repo', '--project', main], {
+    env: { PI_CODING_AGENT_DIR: workdir() },
+    humanApproval: { isTTY: true, ancestors: () => [], prompt: (question: string) => { shown = question; return /Enter code ([A-Z0-9]{6})/.exec(question)?.[1] ?? ''; } },
+  } as any);
+  assert.match(shown, new RegExp(`every worktree of the repository at ${join(main, '.git').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+});
+
+test('a mistyped code for a repository grant records nothing', async () => {
+  const main = gitRepo();
+  await authMain(['consent', 'grant', 'openrouter', '--scope', 'repo', '--project', main], {
+    env: { PI_CODING_AGENT_DIR: workdir() },
+    humanApproval: { isTTY: true, ancestors: () => [], prompt: () => 'WRONG1' },
+  } as any);
+  assert.equal(existsSync(repoConsentFile(main)), false);
+});
+
+test('junior auth consent grant --scope repo outside git fails', () => {
+  assert.notEqual(runAuth(['consent', 'grant', 'openrouter', '--scope', 'repo', '--project', workdir()], workdir()).status, 0);
+});
+
+test('junior auth consent grant rejects --scope all', () => {
+  assert.notEqual(runAuth(['consent', 'grant', 'openrouter', '--scope', 'all', '--project', gitRepo()], workdir()).status, 0);
+});
+
+test('junior auth consent status rejects --scope', () => {
+  assert.notEqual(runAuth(['consent', 'status', 'openrouter', '--scope', 'repo', '--project', gitRepo()], workdir()).status, 0);
+});
+
+test('junior auth consent remove of the project record reports a remaining repository grant', () => {
+  const main = gitRepo();
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo' });
+  recordExternalContextConsent(main, 'openrouter');
+  const out = JSON.parse(runAuth(['consent', 'remove', 'openrouter', '--project', main], workdir()).stdout);
+  assert.deepEqual(out.stillGranted, { source: 'repo' });
+});
+
+test('junior auth consent remove --scope all reports nothing still granted', () => {
+  const main = gitRepo();
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo' });
+  recordExternalContextConsent(main, 'openrouter');
+  const out = JSON.parse(runAuth(['consent', 'remove', 'openrouter', '--scope', 'all', '--project', main], workdir()).stdout);
+  assert.equal(out.stillGranted, null);
+});
+
+test('junior auth consent status lists repository providers seen from a linked worktree', () => {
+  const main = gitRepo();
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo' });
+  const out = JSON.parse(runAuth(['consent', 'status', '--project', linkedWorktree(main)], workdir()).stdout);
+  assert.deepEqual(out.repo.providers, ['openrouter']);
+});
+
+test('junior auth consent status lists no project providers for a repository-only grant', () => {
+  const main = gitRepo();
+  recordExternalContextConsent(main, 'openrouter', { level: 'repo' });
+  const out = JSON.parse(runAuth(['consent', 'status', '--project', linkedWorktree(main)], workdir()).stdout);
+  assert.deepEqual(out.project.providers, []);
 });

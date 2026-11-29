@@ -156,6 +156,12 @@ export const CLAUDE_STORE_DENY_RULES: readonly string[] = [
   'Bash(jq * .crossmatrix*)',
   'Edit(./.junior/budget-approvals.json)',
   'Edit(./.delivery/external-context-consent.json)',
+  // Repository-scoped approval stores live in the git common directory. In a
+  // main checkout that is ./.git; a linked worktree's common dir is outside
+  // the project, so the absolute `//**` forms cover it there.
+  'Edit(./.git/junior/**)',
+  'Edit(//**/junior/external-context-consent.json)',
+  'Edit(//**/junior/model-approvals.json)',
 ];
 
 /** Older spellings Junior may have written; upgrades replace them. */

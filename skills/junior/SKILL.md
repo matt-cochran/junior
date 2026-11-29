@@ -251,6 +251,18 @@ report them as skipped.
 
 ## Models
 
+Run `junior config routing` to show the coding-model and Jev destinations
+separately, including credential readiness and routing tradeoffs. Use
+`--priority provider-control` for a recommendation that keeps coding on its
+configured provider and sends Jev directly to Typesafe, or `--priority one-key`
+for a recommendation that sends Jev through OpenRouter. Recommendations do not
+change settings. `junior config routing --jev-provider typesafe|openrouter|auto`
+changes only the project's Jev gateway; `--dry-run` previews that change.
+An explicit Typesafe pin never falls back to OpenRouter. Set its credential
+with `junior auth set typesafe` or `TYPESAFE_JEV_API_KEY` (`TYPESAFE_API_KEY`
+also works). Never loosen account privacy/provider settings or grant consent
+on the owner's behalf; direct Typesafe is a separate data destination.
+
 Junior executes only on commodity/open-weight models. `model-policy.ts` accepts
 the commodity vendors (DeepSeek, Moonshot, Z.ai, Qwen, MiniMax, Meta Llama, plus
 `openai/gpt-oss*`) and refuses a frontier vendor (Anthropic, OpenAI, Google, xAI
@@ -275,8 +287,10 @@ non-default profile or contract model stops the run at `needs_model_approval`
 with a `model-approval.json` rationale (pick, confidence, strengths, price vs
 the default). Relay that rationale to the human.
 Never approve a model on the human's behalf: consent is a per-run
-`--approve-model <key>`, a plan's `approvedProfiles`, or a project
-`junior model approve <key>` (with `junior model revoke <key>` to withdraw it).
+`--approve-model <key>`, a plan's `approvedProfiles`, a project
+`junior model approve <key>` (with `junior model revoke <key>` to withdraw it),
+or a repository-wide `junior model approve <key> --scope repo` that covers every
+worktree and that only the human can run in their own terminal.
 `models.unapproved: default` runs on the default instead of asking. Adoption is
 price-gated: `models.autoUpgrade` applies only a newer same-lineage version
 within `models.priceTolerance`
@@ -334,9 +348,11 @@ output-limit stop as incomplete work, regardless of passing checks. Inspect
   transport failure with no output is retried.
 - External context (classifier and companion calls that send repository text
   to a provider) needs consent. A `consent_required` stop names the command:
-  `junior auth consent grant <provider> --project <dir>`; check it with
+  `junior auth consent grant <provider> --project <dir>` (add `--scope repo` so
+  one grant covers every worktree of the repository); check it with
   `junior auth consent status <provider>` and withdraw it with
-  `junior auth consent remove <provider>`.
+  `junior auth consent remove <provider> [--scope project|repo|all]`. Only the
+  human can grant, in their own terminal; never write the consent files.
 - A run is bounded by a total wall deadline and a tool watchdog; the `quiet`
   setting only reports a no-output interval and is **not** a hard deadline. The
   process group is cancelled on interrupt and execution/session locks are

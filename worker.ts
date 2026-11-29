@@ -48,7 +48,7 @@ export { qaReportBlock, analysisReportBlock, discoverReportBlock, investigateRep
 export { piGuardModulePath, piBashTimeoutSeconds, buildPiArgs, preparePiAgentOverlay, probePiCapabilities } from './worker-pi.ts';
 export { DEFAULT_JEV, CONFIDENCE_THRESHOLD, MAX_GATE_QUESTIONS, jevMode, resolveExplicitApproval, buildModelApprovalRequest, stickyRoutePath, readStickyRoute, stickyApprovalHolds, writeStickyRoute, decideModelRoute, answerConfidence } from './worker-approval.ts';
 export type { JevMode, ModelApproval, ModelRoute, ModelApprovalRequest, ModelPolicyRecord, StickyRoute } from './worker-approval.ts';
-export { CLASSIFIER_TIMEOUT_MS, assessPreflight, assessPostflight, resolveOpenRouterKey, createPiClassifier, resolveClassifierModel, createTypesafeClassifier, typesafeAnswers, typesafeUsage, createJevClassifier, readProjectJevProvider, lastAssistantText, buildContinuationCheckpoint, affinityKeyFor, raceSignal, raceAbort } from './worker-gates.ts';
+export { CLASSIFIER_TIMEOUT_MS, assessPreflight, assessPostflight, resolveOpenRouterKey, createPiClassifier, resolveClassifierModel, createTypesafeClassifier, typesafeAnswers, typesafeUsage, createJevClassifier, createProjectJevClassifier, readProjectJevProvider, lastAssistantText, buildContinuationCheckpoint, affinityKeyFor, raceSignal, raceAbort } from './worker-gates.ts';
 export type { GateQuestion, GateAnswer, GateClassifierResult, GateClassifier, GateUsage, JevAttention, JevPreflight, JevCriterion, JevPostflight, JevGateRecord, SpawnResult, GateDeps } from './worker-gates.ts';
 export { CHECKPOINT_GIT_MAX_BYTES, CHECKPOINT_ASSISTANT_MAX_BYTES, CONTINUATION_PROMPT_LEAD, OUTPUT_LIMIT_CONTINUATION_LINE, OUTPUT_LIMIT_ERROR } from './worker-gates.ts';
 

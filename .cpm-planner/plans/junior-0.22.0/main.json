@@ -1,0 +1,231 @@
+{
+  "metadata": {
+    "title": "Junior 0.22.0: parallel issue closure with one integration gate",
+    "issues": [
+      289,
+      291,
+      295,
+      300
+    ],
+    "pull_request": 299
+  },
+  "deliverables": [
+    {
+      "id": "contract",
+      "owned_files": [
+        ".cpm-planner/plans/junior-0.22.0/contract.md"
+      ],
+      "prerequisites": [],
+      "estimated_effort_hours": 0.1,
+      "earning_rule": "zero_hundred",
+      "metadata": {
+        "owner": "agent",
+        "artifact": "parallel lane contract",
+        "contract": true
+      }
+    },
+    {
+      "id": "jev",
+      "owned_files": [
+        "gateway.ts",
+        "worker-gates.ts",
+        "gateway.test.ts",
+        "worker-gates.test.ts",
+        "matrix-analyze.ts",
+        "link-qc.ts",
+        "spec-bridge.ts",
+        "setup-doctor.ts",
+        "doctor-gateways.test.ts",
+        "adr.ts",
+        "jev-routing.test.ts",
+        "tools/tools-env.ts",
+        "tools/tools-env.test.ts",
+        "tools/tools-helpers.test.ts",
+        "worker-preflight.ts",
+        "worker.ts",
+        "docs/models.md",
+        "tasks/probe-jev.ts",
+        "link-qc.test.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "contract",
+          "consumes": "contract artifact for jev: parallel lane contract",
+          "kind": "interface"
+        }
+      ],
+      "estimated_effort_hours": 2,
+      "earning_rule": "zero_hundred",
+      "metadata": {
+        "owner": "agent",
+        "artifact": "#300 consistent direct Typesafe routing and focused tests",
+        "verify": "focused gateway/classifier/entrypoint tests"
+      }
+    },
+    {
+      "id": "adr",
+      "owned_files": [
+        "adr-cli.test.ts",
+        "adr-gate.ts",
+        "adr-ledger.ts",
+        "adr-ledger.test.ts",
+        "adr-gate.test.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "contract",
+          "consumes": "contract artifact for adr: parallel lane contract",
+          "kind": "interface"
+        }
+      ],
+      "estimated_effort_hours": 1,
+      "earning_rule": "zero_hundred",
+      "metadata": {
+        "owner": "agent",
+        "artifact": "#291 verified ADR scaling and rule decisions with focused evidence",
+        "verify": "focused ADR tests"
+      }
+    },
+    {
+      "id": "structure",
+      "owned_files": [
+        "admission.ts",
+        "land.ts",
+        "warm-start.ts",
+        "worker-launch.ts",
+        "worker-checks.ts",
+        "contract-lint.ts",
+        "adr-cli-common.ts",
+        "adr-cli-decide.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "contract",
+          "consumes": "contract artifact for structure: parallel lane contract",
+          "kind": "interface"
+        }
+      ],
+      "estimated_effort_hours": 1,
+      "earning_rule": "zero_hundred",
+      "metadata": {
+        "owner": "agent",
+        "artifact": "#295 verified decompositions and focused evidence",
+        "verify": "structural measurements and focused regression"
+      }
+    },
+    {
+      "id": "approvals",
+      "owned_files": [
+        "pi-guard.ts",
+        "pi-guard.test.ts",
+        "harness.ts",
+        "harness.test.ts",
+        "harness-rule-grammar.ts",
+        "harness-rule-grammar.test.ts",
+        "repo-scope.ts",
+        "repo-scope.test.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "contract",
+          "consumes": "contract artifact for approvals: parallel lane contract",
+          "kind": "interface"
+        }
+      ],
+      "estimated_effort_hours": 1,
+      "earning_rule": "zero_hundred",
+      "metadata": {
+        "owner": "agent",
+        "artifact": "#289 and PR299 verified approval guard regressions",
+        "verify": "focused approval and repository scope tests",
+        "scope_folded": false
+      }
+    },
+    {
+      "id": "routing-ui",
+      "owned_files": [
+        "routing-config.ts",
+        "routing-config.test.ts",
+        "docs/routing.md",
+        "README.md"
+      ],
+      "prerequisites": [
+        {
+          "id": "contract",
+          "kind": "interface",
+          "consumes": "parallel integration contract plus user priority-guided routing requirements"
+        }
+      ],
+      "estimated_effort_hours": 1,
+      "earning_rule": "zero_hundred",
+      "metadata": {
+        "owner": "agent",
+        "artifact": "readable coding/Jev destinations and priority/risk recommendations; project-only gateway configuration CLI",
+        "verify": "focused routing configuration tests",
+        "scope_folded": false
+      }
+    },
+    {
+      "id": "candidate",
+      "owned_files": [
+        "package.json",
+        "package-lock.json",
+        "CHANGELOG.md",
+        "docs/release-0.22.0.md",
+        "adr-cli.ts",
+        "junior.ts",
+        "cli.test.ts",
+        "skills/junior/SKILL.md"
+      ],
+      "prerequisites": [
+        {
+          "id": "jev",
+          "consumes": "jev artifact for candidate: #300 consistent direct Typesafe routing and focused tests"
+        },
+        {
+          "id": "adr",
+          "consumes": "adr artifact for candidate: #291 verified ADR scaling and rule decisions with focused evidence"
+        },
+        {
+          "id": "structure",
+          "consumes": "structure artifact for candidate: #295 verified decompositions and focused evidence"
+        },
+        {
+          "id": "approvals",
+          "consumes": "approvals artifact for candidate: #289 and PR299 verified approval guard regressions"
+        },
+        {
+          "id": "routing-ui",
+          "consumes": "routing snapshot renderer, safe project setter and priority recommendations"
+        }
+      ],
+      "estimated_effort_hours": 0.5,
+      "earning_rule": "zero_hundred",
+      "metadata": {
+        "owner": "agent",
+        "artifact": "integrated 0.22.0 source tree with metadata and evidence",
+        "shared_files": "Integrate coordinated edits from isolated Jev/structure branches to adr-cli.ts and CLI dispatch changes to junior.ts."
+      }
+    },
+    {
+      "id": "regression",
+      "owned_files": [],
+      "prerequisites": [
+        {
+          "id": "candidate",
+          "consumes": "candidate artifact for regression: integrated 0.22.0 source tree with metadata and evidence"
+        }
+      ],
+      "estimated_effort_hours": 0.25,
+      "earning_rule": "zero_hundred",
+      "metadata": {
+        "owner": "agent",
+        "artifact": "full regression and installed package smoke evidence",
+        "kind": "gate",
+        "evidence_scope": "gate",
+        "candidate": "candidate"
+      },
+      "milestone": true
+    }
+  ]
+}
