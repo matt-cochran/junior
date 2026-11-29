@@ -198,3 +198,26 @@ test('doctor stays ready when jev.provider typesafe has no key', () => {
  const {deps}=fixture({config:{jev:{provider:'typesafe'}}});
  assert.equal(doctor(deps).ok,true);
 });
+
+
+test('doctor identifies the Typesafe alias as an environment source', () => {
+ const {deps}=fixture({config:{jev:{provider:'typesafe'}},env:{TYPESAFE_API_KEY:'alias-secret'}});
+ const d=doctor(deps);
+ assert.deepEqual(kindOf(d,'typesafe'),{kind:'typesafe',keyEnv:'TYPESAFE_API_KEY',configured:true,source:'env'});
+ assert.equal(d.gateways.jev.resolved,'typesafe');
+ assert.equal(d.gateways.jev.endpoint,'https://api.typesafe.ai/v1/systemone');
+ assert.ok(Object.values(d.gateways.jev.routes!).every(kind=>kind==='typesafe'));
+ assert.equal(JSON.stringify(d).includes('alias-secret'),false);
+});
+test('doctor shows unavailable routes for a missing pinned Typesafe key', () => {
+ const {deps}=fixture({config:{jev:{provider:'typesafe'}}});
+ const jev=doctor(deps).gateways.jev;
+ assert.ok(Object.keys(jev.routes!).includes('plan check --jev'));
+ assert.ok(Object.values(jev.routes!).every(kind=>kind===null));
+ assert.match(jev.error!,/requires TYPESAFE_JEV_API_KEY/);
+});
+
+test('doctor identifies the OpenRouter System One endpoint for Jev', () => {
+ const {deps}=fixture({config:{jev:{provider:'openrouter'}}});
+ assert.equal(doctor(deps).gateways.jev.endpoint,'https://openrouter.ai/api/v1/systemone');
+});

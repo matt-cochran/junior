@@ -169,7 +169,7 @@ export function externalContextFiles(t:any):string[] {
 export type ExternalContextAuthorization = {
  required:true;
  granted:boolean;
- source:'run'|'project'|null;
+ source:'run'|'project'|'repo'|null;
  token:string|null;
  reason:string;
 };
@@ -210,7 +210,7 @@ export function resolveExternalContextAuthorization(t:any, cwd:string, provider:
   }
  }
  const project=readExternalContextConsent(cwd, provider);
- if (project.granted) return { required:true, granted:true, source:'project', token:project.token, reason:'recorded project consent for this provider' };
+ if (project.granted) return { required:true, granted:true, source:project.source === 'repo' ? 'repo' : 'project', token:project.token, reason:project.source === 'repo' ? 'recorded repository consent for this provider' : 'recorded project consent for this provider' };
  const configured=projectConfigConsent(cwd, provider);
  if (configured.granted) return { required:true, granted:true, source:'project', token:configured.token, reason:configured.reason };
  return { required:true, granted:false, source:null, token:null, reason:'no run consent and no recorded project/provider consent' };

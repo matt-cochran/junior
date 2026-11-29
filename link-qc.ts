@@ -26,7 +26,7 @@ import { runSync } from './spawn-sync.ts';
 import path from 'node:path';
 import { CROSSMATRIX_WRITE_SCHEMA_VERSION } from './matrix-sync.ts';
 import { graphSlice } from './context-graph.ts';
-import { MAX_GATE_QUESTIONS, createPiClassifier, type GateClassifier, type GateQuestion } from './worker.ts';
+import { MAX_GATE_QUESTIONS, createProjectJevClassifier, type GateClassifier, type GateQuestion } from './worker.ts';
 import { callHop, loadHop } from './tools/tools.ts';
 
 const MIN_SOURCE_VERSION = [0, 3, 0] as const;
@@ -605,7 +605,7 @@ export async function linkQc(options: LinkQcOptions): Promise<LinkQcResult> {
   let jevError: string | undefined;
   if (!options.noJev && !classify) {
     try {
-      classify = await createPiClassifier();
+      classify = (await createProjectJevClassifier(project)).classify;
     } catch (err) {
       jevError = message(err);
     }

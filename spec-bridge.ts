@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { codemapFiles, type CodemapFile } from './codemap.ts';
 import { callHop } from './tools/tools.ts';
-import { createPiClassifier, MAX_GATE_QUESTIONS, type GateClassifier, type GateQuestion } from './worker.ts';
+import { createProjectJevClassifier, MAX_GATE_QUESTIONS, type GateClassifier, type GateQuestion } from './worker.ts';
 
 function isRecord(value: unknown): value is Record<string, any> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -553,7 +553,7 @@ export async function runPlanFromSpec(argv: string[], deps: RunPlanFromSpecDeps 
     }
 
     let classify = deps.classify;
-    if (options.suggestEdges && !classify) classify = await createPiClassifier();
+    if (options.suggestEdges && !classify) classify = (await createProjectJevClassifier(options.dir)).classify;
 
     const plan = await planFromSpec(
       spec,

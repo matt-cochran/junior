@@ -336,10 +336,41 @@ Consent changes use the same human rule. `junior auth consent grant <provider> -
 the human check; if it is refused, nothing is recorded and Junior prints the exact command for the human to
 run in their own terminal.
 
+Consent and model approvals can also be granted once for a whole repository. `junior auth consent grant
+<provider> --scope repo` and `junior model approve <key> --scope repo` go through the same human check (the
+prompt names the repository they cover) and record in the git common directory, `<common>/junior/`, which
+every linked worktree of the repository shares and which git never commits, pushes or clones. A separate clone
+or fork therefore starts empty, and a copied or moved repository fails closed because each record's token
+binds the common directory's realpath. A project record still takes precedence over a repository record.
+
+Because one repository grant reaches every worktree, its human check is stricter than the project one. It
+refuses an agent marker even when a terminal is attached (an agent can allocate a pseudo-terminal and type the
+shown code back), refuses when any ancestor process is an agent (an agent can strip its own markers, but not
+those of the process above it; on Linux Junior reads the ancestry from `/proc`, matching the agent markers and
+the `claude`, `codex`, `pi` and `cursor-agent` executables), and refuses a shell with no terminal at all, even
+one without agent markers. A `.git` file is trusted only when git's own back-pointers agree with it: a linked
+worktree's admin directory must sit under `<common>/worktrees/` and its `gitdir` file must name this checkout's
+`.git`, and a submodule's `core.worktree` must name this checkout. A planted or rewritten `.git` file, a `.git`
+symlink, or a `--separate-git-dir` checkout without `core.worktree` resolves to no repository and falls back to
+project scope, so it can never borrow another repository's grant.
+
+These checks are tripwires, not a sandbox. A process running as the same OS user with unrestricted code
+execution can still detach itself from its agent ancestry, or write a store file directly with a token it
+computes (the tokens bind a record to its repository; they do not prove who wrote it). The same holds for
+project-scoped records. To make the stores unwritable for an agent, run it in a sandbox whose filesystem write
+rules come from the `Edit(...)` deny rules below (Claude Code's sandbox applies them to Bash writes), or under a
+separate OS user.
+
 The approval files themselves are closed to agents. The Pi guard blocks a worker `write` or `edit` of
 `.junior/budget-approvals.json` or `.delivery/external-context-consent.json` (in the execution checkout or the
-source root) and any worker bash command that names either file; reading them stays allowed. `junior setup --yes`
-adds the matching Claude Code `Edit(...)` deny rules, and `junior doctor` reports them as outdated until it has.
+source root), or of anything under a repository store `<git common dir>/junior/` (resolved for both roots, so a
+linked worktree is covered), and any worker bash command that names `budget-approvals.json`,
+`external-context-consent.json`, `model-approvals.json`, a `.git/junior` path or the absolute repository store
+directory; reading them stays allowed. Paths are compared after resolving symlinks, so a symlinked checkout or
+a symlinked route into the main checkout is covered, and a worker `write` or `edit` of any `.git` entry or a
+path inside one (a planted `sub/.git`, a rewritten worktree `.git` file, `.git/config`) is blocked. `junior setup --yes` adds the matching Claude Code `Edit(...)` deny rules
+(including `Edit(./.git/junior/**)` and the absolute `Edit(//**/junior/...)` forms for a linked worktree's common
+directory), and `junior doctor` reports them as outdated until it has.
 
 #### Contract lint
 

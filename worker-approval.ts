@@ -33,7 +33,18 @@ export function jevMode(t:any):JevMode {
 }
 
 /** The recorded human consent for one non-default target model. */
-export type ModelApproval = { source:'run'|'plan'|'project'; key:string };
+export type ModelApproval = { source:'run'|'plan'|'project'|'repo'; key:string };
+
+const APPROVAL_SOURCES=new Set(['run','plan','project','repo']);
+
+function isApprovalSource(value:unknown):value is ModelApproval['source'] {
+ return typeof value === 'string' && APPROVAL_SOURCES.has(value);
+}
+
+/** Repository-scoped approvals; a hand-built config without the field has none. */
+function repoApprovedKeys(config:ModelConfig):string[] {
+ return Array.isArray(config.repoApproved) ? config.repoApproved : [];
+}
 
 /** The model actually used for a run and, when routing is eligible, the Jev
  * recommendation that produced it. `applied:false` always means the requested
@@ -66,12 +77,13 @@ export type ModelApprovalRequest = {
  strengths:string|null;
  reason:string;
  price:ReturnType<typeof priceDelta>;
- approve:{run:string; project:string};
+ approve:{run:string; project:string; repo:string};
  /** How to run on the default model instead (declining the recommendation). */
  decline:string;
 };
 
-/** The run/plan/project approval for one of `keys`, most specific scope first.
+/** The run/plan/project/repo approval for one of `keys`, most specific scope
+ * first (run > plan > project > repo).
  * A key is either the profile id or the model id. */
 function findModelApproval(config:ModelConfig, opts:{approveModel?:unknown; approvedProfiles?:unknown}, keys:string[]):ModelApproval|null {
  const run=typeof opts?.approveModel === 'string' && opts.approveModel.trim() ? opts.approveModel.trim() : null;
@@ -82,6 +94,8 @@ function findModelApproval(config:ModelConfig, opts:{approveModel?:unknown; appr
  for (const key of keys) if (run === key) return { source:'run', key };
  for (const key of keys) if (plan.includes(key)) return { source:'plan', key };
  for (const key of keys) if (project.includes(key)) return { source:'project', key };
+ const repo=repoApprovedKeys(config);
+ for (const key of keys) if (repo.includes(key)) return { source:'repo', key };
  return null;
 }
 
@@ -92,7 +106,7 @@ export function resolveExplicitApproval(config:ModelConfig, t:any, requested:{pr
  const direct=findModelApproval(config, { approveModel:t?.approveModel, approvedProfiles:t?.approvedProfiles }, [requested.model, ...matchingProfiles]);
  if (direct) return direct;
  const recorded=prior?.modelRouting?.approval;
- if (recorded && typeof recorded === 'object' && (recorded.source === 'run' || recorded.source === 'plan' || recorded.source === 'project') && typeof recorded.key === 'string') {
+ if (recorded && typeof recorded === 'object' && isApprovalSource(recorded.source) && typeof recorded.key === 'string') {
   return { source:recorded.source, key:recorded.key };
  }
  const priorReq=prior?.receipt?.requested;
@@ -133,6 +147,7 @@ export function buildModelApprovalRequest(opts:{
   approve:{
    run:`junior handoff <task> --approve-model ${key}`,
    project:`junior model approve ${key}`,
+   repo:`junior model approve ${key} --scope repo`,
   },
   decline:`Run on the default model ${opts.config.model}: set "modelProfile": "${opts.config.defaultProfile}" in the contract (or models.unapproved: "default" for the project).`,
  };
@@ -172,7 +187,7 @@ export function readStickyRoute(cwd:string, id:string):StickyRoute|null {
  if (typeof parsed.provider !== 'string' || !parsed.provider.trim()) return null;
  if (typeof parsed.model !== 'string' || !parsed.model.trim()) return null;
  const approval=parsed.approval && typeof parsed.approval === 'object'
-  && (parsed.approval.source === 'run' || parsed.approval.source === 'plan' || parsed.approval.source === 'project')
+  && isApprovalSource(parsed.approval.source)
   && typeof parsed.approval.key === 'string'
   ? { source:parsed.approval.source, key:parsed.approval.key } as ModelApproval
   : null;
@@ -186,8 +201,8 @@ export function readStickyRoute(cwd:string, id:string):StickyRoute|null {
 }
 
 /** True when a sticky decision may still be applied: the model is the current
- * default, or its recorded approval key is still granted via run, plan or
- * project consent. A revoked approval makes the record inert. */
+ * default, or its recorded approval key is still granted via run, plan,
+ * project or repository consent. A revoked approval makes the record inert. */
 export function stickyApprovalHolds(config:ModelConfig, t:any, sticky:StickyRoute):boolean {
  if (sticky.model === config.model) return true;
  if (!sticky.approval) return false;
@@ -197,7 +212,7 @@ export function stickyApprovalHolds(config:ModelConfig, t:any, sticky:StickyRout
   ? t.approvedProfiles.filter((k:any):k is string => typeof k === 'string' && !!k.trim()).map((k:string)=>k.trim())
   : [];
  const project=Array.isArray(config.approved) ? config.approved : [];
- return run === key || plan.includes(key) || project.includes(key);
+ return run === key || plan.includes(key) || project.includes(key) || repoApprovedKeys(config).includes(key);
 }
 
 /** Write the finalized model decision for a deliverable. */
@@ -268,7 +283,7 @@ export function decideModelRoute(config:ModelConfig, answer:GateAnswer, opts:{el
  const approval=profile.model === config.model ? null : findModelApproval(config, opts, [profile.id, profile.model]);
  if (profile.model !== config.model && !approval) {
   return { mode, eligible:true, profile:profile.id, confidence, applied:false, needsApproval:true, ...held,
-   reason:`model profile '${profile.id}' needs human approval: no run, plan or project approval for '${profile.id}' or '${profile.model}'` };
+   reason:`model profile '${profile.id}' needs human approval: no run, plan, project or repo approval for '${profile.id}' or '${profile.model}'` };
  }
  return { mode, eligible:true, profile:profile.id, confidence, applied:true,
   provider:profile.provider, model:profile.model, ...(approval?{approval}:{}), reason:`auto-routed to model profile '${profile.id}'` };
