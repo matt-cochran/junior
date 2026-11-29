@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-11-29
+
 ### Added
 
 - Repository-scoped (per-project) approvals. One human grant now covers a git
@@ -56,6 +58,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Edit(//**/junior/external-context-consent.json)` and
   `Edit(//**/junior/model-approvals.json)`; `junior doctor` reports existing
   deny lists as outdated until `junior setup --yes` runs again.
+
+- `junior config routing` shows coding and Jev call destinations separately,
+  explains the tradeoffs between provider control and one-key convenience, and
+  recommends a configuration for `--priority provider-control|one-key`.
+  `--jev-provider typesafe|openrouter|auto` updates only the project's Jev route;
+  `--dry-run` previews it and `--json` exposes the same information to tools.
+  Doctor includes a separate call-routing summary. Account-wide OpenRouter
+  settings are reported as unverified and are never changed automatically.
+
+### Fixed
+
+- Every Jev entry point honors `jev.provider`, including ADR checks and scope,
+  plan checks, matrix analysis, link QC and spec edge suggestions. A pinned
+  direct Typesafe route fails if its key is missing and never falls back to
+  OpenRouter. Both `TYPESAFE_JEV_API_KEY` and `TYPESAFE_API_KEY` are accepted and
+  forwarded to companions. Invalid project configuration fails closed. (#300)
+- Repository approval stores reject empty or incomplete `.git` directories
+  rather than mistaking an ancestor directory for an approved repository.
+  Project and repository stores remain protected from worker writes. (#289)
+- Large ADR checks report progress between classifier batches within a rule,
+  extending the existing relevance filtering, compact results and rule-level
+  decisions. (#291)
+- ADR decision handlers and shared CLI helpers are separate modules, removing
+  the remaining oversized-file failure from the structural gate. (#295)
 
 ## [0.21.0] - 2026-11-23
 
@@ -1390,7 +1416,8 @@ together in a committed `.crossmatrix/` store (requires Crossmatrix 0.3.0).
   checks, Git change evidence, optional Jev gates and the compact manager
   handoff.
 
-[Unreleased]: https://github.com/matt-cochran/junior/compare/v0.12.2...HEAD
+[Unreleased]: https://github.com/matt-cochran/junior/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/matt-cochran/junior/compare/v0.21.0...v0.22.0
 [0.12.2]: https://github.com/matt-cochran/junior/compare/v0.12.1...v0.12.2
 [0.9.0]: https://github.com/matt-cochran/junior/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/matt-cochran/junior/compare/v0.8.0...v0.8.1

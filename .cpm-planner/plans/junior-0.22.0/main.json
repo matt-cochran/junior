@@ -31,13 +31,21 @@
         "worker-gates.ts",
         "gateway.test.ts",
         "worker-gates.test.ts",
-        "adr-cli.ts",
-        "junior.ts",
         "matrix-analyze.ts",
         "link-qc.ts",
         "spec-bridge.ts",
         "setup-doctor.ts",
-        "doctor-gateways.test.ts"
+        "doctor-gateways.test.ts",
+        "adr.ts",
+        "jev-routing.test.ts",
+        "tools/tools-env.ts",
+        "tools/tools-env.test.ts",
+        "tools/tools-helpers.test.ts",
+        "worker-preflight.ts",
+        "worker.ts",
+        "docs/models.md",
+        "tasks/probe-jev.ts",
+        "link-qc.test.ts"
       ],
       "prerequisites": [
         {
@@ -57,7 +65,6 @@
     {
       "id": "adr",
       "owned_files": [
-        "adr.ts",
         "adr-cli.test.ts",
         "adr-gate.ts",
         "adr-ledger.ts",
@@ -87,7 +94,9 @@
         "warm-start.ts",
         "worker-launch.ts",
         "worker-checks.ts",
-        "contract-lint.ts"
+        "contract-lint.ts",
+        "adr-cli-common.ts",
+        "adr-cli-decide.ts"
       ],
       "prerequisites": [
         {
@@ -112,7 +121,9 @@
         "harness.ts",
         "harness.test.ts",
         "harness-rule-grammar.ts",
-        "harness-rule-grammar.test.ts"
+        "harness-rule-grammar.test.ts",
+        "repo-scope.ts",
+        "repo-scope.test.ts"
       ],
       "prerequisites": [
         {
@@ -131,12 +142,40 @@
       }
     },
     {
+      "id": "routing-ui",
+      "owned_files": [
+        "routing-config.ts",
+        "routing-config.test.ts",
+        "docs/routing.md",
+        "README.md"
+      ],
+      "prerequisites": [
+        {
+          "id": "contract",
+          "kind": "interface",
+          "consumes": "parallel integration contract plus user priority-guided routing requirements"
+        }
+      ],
+      "estimated_effort_hours": 1,
+      "earning_rule": "zero_hundred",
+      "metadata": {
+        "owner": "agent",
+        "artifact": "readable coding/Jev destinations and priority/risk recommendations; project-only gateway configuration CLI",
+        "verify": "focused routing configuration tests",
+        "scope_folded": false
+      }
+    },
+    {
       "id": "candidate",
       "owned_files": [
         "package.json",
         "package-lock.json",
         "CHANGELOG.md",
-        "docs/release-0.22.0.md"
+        "docs/release-0.22.0.md",
+        "adr-cli.ts",
+        "junior.ts",
+        "cli.test.ts",
+        "skills/junior/SKILL.md"
       ],
       "prerequisites": [
         {
@@ -154,13 +193,18 @@
         {
           "id": "approvals",
           "consumes": "approvals artifact for candidate: #289 and PR299 verified approval guard regressions"
+        },
+        {
+          "id": "routing-ui",
+          "consumes": "routing snapshot renderer, safe project setter and priority recommendations"
         }
       ],
       "estimated_effort_hours": 0.5,
       "earning_rule": "zero_hundred",
       "metadata": {
         "owner": "agent",
-        "artifact": "integrated 0.22.0 source tree with metadata and evidence"
+        "artifact": "integrated 0.22.0 source tree with metadata and evidence",
+        "shared_files": "Integrate coordinated edits from isolated Jev/structure branches to adr-cli.ts and CLI dispatch changes to junior.ts."
       }
     },
     {

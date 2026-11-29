@@ -61,6 +61,37 @@ test('junior help exits successfully', () => {
   assert.equal(runJunior(['help'], workdir()).status, 0);
 });
 
+test('routing configuration CLI pins only Jev and explains its destination', () => {
+  const cwd=workdir();
+  const config={provider:'openrouter',model:'deepseek/deepseek-v4.1-flash-1017',models:{routing:'off'},custom:{keep:true}};
+  writeFileSync(join(cwd,'delivery.config.json'),JSON.stringify(config));
+  const result=runJunior(['config','routing','--jev-provider','typesafe'],cwd,{TYPESAFE_JEV_API_KEY:'routing-fixture-secret',TYPESAFE_API_KEY:'',PI_CODING_AGENT_DIR:join(cwd,'agent')});
+  assert.equal(result.status,0,result.stderr+result.stdout);
+  assert.deepEqual(JSON.parse(readFileSync(join(cwd,'delivery.config.json'),'utf8')),{...config,jev:{provider:'typesafe'}});
+  assert.match(result.stdout,/https:\/\/api\.typesafe\.ai\/v1\/systemone/);
+  assert.match(result.stdout,/Coding default: openrouter/);
+  assert.equal(result.stdout.includes('routing-fixture-secret'),false);
+});
+
+test('routing priority CLI recommends without writing project configuration', () => {
+  const cwd=workdir();
+  const result=runJunior(['config','routing','--priority','provider-control'],cwd);
+  assert.equal(result.status,0,result.stderr+result.stdout);
+  assert.match(result.stdout,/junior config routing --jev-provider typesafe/);
+  assert.equal(existsSync(join(cwd,'delivery.config.json')),false);
+});
+
+test('doctor CLI separates coding and Jev routing without printing credentials', () => {
+  const cwd=workdir();
+  writeFileSync(join(cwd,'delivery.config.json'),JSON.stringify({provider:'openrouter',jev:{provider:'typesafe'}}));
+  const result=runJunior(['doctor'],cwd,{TYPESAFE_JEV_API_KEY:'doctor-routing-secret',TYPESAFE_API_KEY:'',PI_CODING_AGENT_DIR:join(cwd,'agent')});
+  const report=JSON.parse(result.stdout);
+  assert.equal(report.callRouting.coding.via,'openrouter');
+  assert.equal(report.callRouting.jev.resolved,'typesafe');
+  assert.equal(report.callRouting.accountSettings.verified,false);
+  assert.equal(result.stdout.includes('doctor-routing-secret'),false);
+});
+
 // --- per-subcommand help ----------------------------------------------------
 
 for (const command of SUBCOMMANDS) {

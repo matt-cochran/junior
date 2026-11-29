@@ -32,6 +32,7 @@ function usage(): string {
   '  run     <task.json> [--mock]            run a task with the compact-default isolation',
   '  apply   <id|result.json> [--dry-run] [--force] [--no-link] | validate <task.json> | status [<result.json>] [--full] | land <result.json|id>... --into <dir> [--compile <command...>] [--dry-run]   apply a reviewed handoff, validate, print a receipt or the review queue, or land reviewed lanes into an integration checkout',
   '  model status|list|upgrade ...; tools init|call|inspect ...; mcp register ...; matrix export --source code|tests|jevitate|cpm|fmeca; report-issue <tool> --title <t> [--file]; plan check <plan.json> [--jev] | contracts <plan.json> --out <dir>; routes [--json] [<query>] (which command for a job)',
+  '  config routing [--priority provider-control|one-key] [--jev-provider typesafe|openrouter|auto] [--dry-run] [--json]   show call destinations, tradeoffs and project Jev settings',
   '  auth    set <provider> [--verify] | remove <provider>; auth consent [grant|remove|status] <provider> [--scope project|repo|all] [--project <dir>]; doctor [--check-updates] [--online] [--harness <claude|cursor|codex>]   store a provider key; read-only readiness check',
   '  compact [--json] [--max-chars N] [--hop <hop.json>] [--capture] [--cursor]   print the session-start context block; --capture reads hook input on stdin; --cursor emits Cursor sessionStart JSON',
   '  note    add <text...> [--kind <kind>] | list [--json] | done|promote|dismiss <id>   manage local session notes; fmeca propose-verified <result.json|run id>   print verified-mitigation proposals',
@@ -482,6 +483,9 @@ async function setupCommand({ parsed }: CommandContext): Promise<void> {
 
 async function doctorCommand({ parsed, updateCheck }: CommandContext): Promise<void> {
  const result:any = doctor({}, { harness: parsed.values['--harness'] });
+ const { inspectCallRouting } = await import('./routing-config.ts');
+ try { result.callRouting = inspectCallRouting(process.cwd()); }
+ catch (err) { result.callRouting = { error: err instanceof Error ? err.message : String(err), helpCommand: 'junior config routing' }; }
  if (parsed.flags.has('--online')) {
   result.credentialsOnline = await checkCredentialsOnline();
   const posture = await inspectDataPolicy({ cwd: process.cwd(), models: [result.model.id] });
@@ -760,6 +764,7 @@ async function main(argv: string[]): Promise<void> {
  if (command === 'tools') { const tools = await import('./tools/tools.ts'); process.exitCode = await tools.main(rest); return; }
  if (command === 'mcp') { const mcp = await import('./mcp.ts'); process.exitCode = await mcp.main(rest); return; }
  if (command === 'auth') { const auth = await import('./auth.ts'); process.exitCode = await auth.main(rest); return; }
+ if (command === 'config') { const { runRoutingConfig } = await import('./routing-config.ts'); process.exitCode = await runRoutingConfig(rest); return; }
  if (command === 'matrix') { const matrix = await import('./matrix.ts'); process.exitCode = await matrix.main(rest); return; }
  if (command === 'adr') { const { runAdrCli } = await import('./adr-cli.ts'); process.exitCode = await runAdrCli(rest); return; }
  if (command === 'report-issue') { const reportIssue = await import('./report-issue.ts'); process.exitCode = await reportIssue.main(rest); return; }

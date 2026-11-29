@@ -216,3 +216,8 @@ test('doctor shows unavailable routes for a missing pinned Typesafe key', () => 
  assert.ok(Object.values(jev.routes!).every(kind=>kind===null));
  assert.match(jev.error!,/requires TYPESAFE_JEV_API_KEY/);
 });
+
+test('doctor identifies the OpenRouter System One endpoint for Jev', () => {
+ const {deps}=fixture({config:{jev:{provider:'openrouter'}}});
+ assert.equal(doctor(deps).gateways.jev.endpoint,'https://openrouter.ai/api/v1/systemone');
+});

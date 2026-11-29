@@ -251,6 +251,18 @@ report them as skipped.
 
 ## Models
 
+Run `junior config routing` to show the coding-model and Jev destinations
+separately, including credential readiness and routing tradeoffs. Use
+`--priority provider-control` for a recommendation that keeps coding on its
+configured provider and sends Jev directly to Typesafe, or `--priority one-key`
+for a recommendation that sends Jev through OpenRouter. Recommendations do not
+change settings. `junior config routing --jev-provider typesafe|openrouter|auto`
+changes only the project's Jev gateway; `--dry-run` previews that change.
+An explicit Typesafe pin never falls back to OpenRouter. Set its credential
+with `junior auth set typesafe` or `TYPESAFE_JEV_API_KEY` (`TYPESAFE_API_KEY`
+also works). Never loosen account privacy/provider settings or grant consent
+on the owner's behalf; direct Typesafe is a separate data destination.
+
 Junior executes only on commodity/open-weight models. `model-policy.ts` accepts
 the commodity vendors (DeepSeek, Moonshot, Z.ai, Qwen, MiniMax, Meta Llama, plus
 `openai/gpt-oss*`) and refuses a frontier vendor (Anthropic, OpenAI, Google, xAI

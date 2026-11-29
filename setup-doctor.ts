@@ -297,7 +297,7 @@ export function inspectGateways(cwd:string, deps:SetupDeps = {}):GatewaysResult 
   provider=validateJevProvider(readJevProvider(cwd, deps));
   const resolved=resolveJevGateway(provider, {...gatewayDeps, policy:readDataPolicy(cwd)});
   return { kinds, jev:{ provider, resolved:resolved?.kind ?? null, routes:routes(resolved?.kind ?? null),
-   ...(resolved ? { endpoint:resolved.transport==='http' ? `${resolved.baseUrl}/v1/systemone` : resolved.baseUrl, transport:resolved.transport } : {}) }, litellm };
+   ...(resolved ? { endpoint:`${resolved.baseUrl}/v1/systemone`, transport:resolved.transport } : {}) }, litellm };
  } catch (err) {
   return { kinds, jev:{ provider, resolved:null, routes:routes(null), error:err instanceof Error ? err.message : String(err) }, litellm };
  }
