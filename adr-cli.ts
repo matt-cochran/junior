@@ -38,7 +38,7 @@ import {
   type TicketCheckResult,
 } from './adr-tickets.ts';
 import { loadGateAdrs, resolveGateConfig } from './worker-adr-gate.ts';
-import { createJevClassifier } from './worker-gates.ts';
+import { createProjectJevClassifier } from './worker-gates.ts';
 import { analyze } from './matrix-analyze.ts';
 import {
   draftFrontMatter,
@@ -99,7 +99,7 @@ export const ADR_CLI_USAGE = [
  * handoff needs; without it the command stops before any request. */
 async function classifierFor(deps: AdrCliDeps, root: string): Promise<GateClassifier | {consentRequired: string}> {
   if (deps.classify) return deps.classify;
-  const created = await createJevClassifier();
+  const created = await createProjectJevClassifier(root);
   const consent = readExternalContextConsent(root, created.gateway);
   if (!consent.granted) {
     return {consentRequired: `external-context consent required: an ADR check sends ADR and work text to ${created.gateway}; run junior auth consent grant ${created.gateway} --project ${root} (or --scope repo to cover every worktree of this repository)${consent.reason ? ` (${consent.reason})` : ''}`};
@@ -834,7 +834,7 @@ async function scopeClassifier(
   out: (s: string) => void,
 ): Promise<{classify: GateClassifier; model: string} | number> {
   if (deps.classify) return {classify: deps.classify, model: 'injected'};
-  const created = await createJevClassifier();
+  const created = await createProjectJevClassifier(root);
   const consent = readExternalContextConsent(root, created.gateway);
   if (!consent.granted) {
     return failure(out, `external-context consent required: an ADR check sends ADR and work text to ${created.gateway}; run junior auth consent grant ${created.gateway} --project ${root} (or --scope repo to cover every worktree of this repository)${consent.reason ? ` (${consent.reason})` : ''}`);

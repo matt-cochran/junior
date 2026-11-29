@@ -285,8 +285,8 @@ async function planCommand({ rest }: CommandContext): Promise<void> {
   if (args[0] !== 'check') throw Error('--jev is only valid for junior plan check');
   const captured = planCli.runPlanCommand(args, { cwd: process.cwd(), out: () => {} });
   const planFile = planFileArg(args);
-  const { createPiClassifier } = await import('./worker.ts');
-  const quality = await planCli.scorePlanFile(planFile, await createPiClassifier(), { cwd: process.cwd() });
+  const { createProjectJevClassifier } = await import('./worker.ts');
+  const quality = await planCli.scorePlanFile(planFile, (await createProjectJevClassifier(process.cwd())).classify, { cwd: process.cwd() });
   console.log(JSON.stringify({ ...captured.result, quality }, null, 2));
   process.exitCode = captured.exitCode;
   return;
