@@ -7,7 +7,11 @@
 // cell is asked as one `choice` question whose `criteria` map scale-option ids
 // to their labels; the answer's `choice` selects an option and its `confidence`
 // is the probability. Questions are batched so no classifier call exceeds
-// `MAX_GATE_QUESTIONS` questions.
+// `MAX_GATE_QUESTIONS` questions or the model's input limit
+// (`classify.maxInputTokens`, else `JEV_MAX_INPUT_TOKENS`). A batch the gateway
+// still refuses as too large is split and retried; a single cell too large on
+// its own is cut to an excerpt through `AnalyzeOptions.trim` and marked
+// `trimmed`. A refusal is never turned into an unknown ("uncertain") cell.
 //
 // The engine is deterministic and pure once the classifier answers are in:
 //   * per-item weighted score (score x weight over confident cells)
@@ -153,6 +157,8 @@ export interface PlannedCell {
   criterionId: string;
   questionId: string;
   question: GateQuestion;
+  /** The criterion text was cut to an excerpt so the cell fits the model's input limit. */
+  trimmed?: boolean;
 }
 
 /** Stable question id for one item x criterion cell. */
@@ -188,15 +194,86 @@ export function planCells(resolved: ResolvedInput): PlannedCell[] {
   return planned;
 }
 
-/** Chunk planned cells so every classifier call stays within the question cap. */
-export function planBatches(resolved: ResolvedInput, maxQuestions: number = MAX_GATE_QUESTIONS): PlannedCell[][] {
+/**
+ * TypeSafe Jev's input limit in tokens. Measured on 2026-11-29 against
+ * api.typesafe.ai `jev-latest` (served as jev-1.14.0): a 31,989-token request
+ * was answered and a ~35k-token one was refused with HTTP 400
+ * `max_tokens_exceeded`. `GET /v1/models` returns only name, description and
+ * release date, so this constant applies whenever the classifier reports no
+ * `maxInputTokens` from catalog metadata.
+ */
+export const JEV_MAX_INPUT_TOKENS = 32_768;
+/** Characters per token used for sizing. TypeScript measured ~3.4, so 3 overestimates tokens. */
+export const JEV_CHARS_PER_TOKEN = 3;
+/** Share of the input limit a planned request may fill, leaving room for the gateway's own prompt. */
+export const JEV_INPUT_BUDGET_RATIO = 0.75;
+
+/** The serialized request size (state plus questions, in characters) a batch is planned to stay under. */
+export function requestCharBudget(maxInputTokens: number = JEV_MAX_INPUT_TOKENS): number {
+  return Math.floor(maxInputTokens * JEV_INPUT_BUDGET_RATIO * JEV_CHARS_PER_TOKEN);
+}
+
+/** Bytes of JSON punctuation per entry (keys, commas, braces) added on top of the parts. */
+const ENTRY_OVERHEAD_CHARS = 32;
+
+/** Serialized size of one cell's share of a request: its question plus its state entries. */
+function cellChars(resolved: ResolvedInput, cell: PlannedCell): number {
+  const criterion = resolved.criteria.find((entry) => entry.id === cell.criterionId);
+  return (
+    cell.questionId.length +
+    JSON.stringify(cell.question).length +
+    JSON.stringify({ itemId: cell.itemId, criterionId: cell.criterionId }).length +
+    (criterion ? JSON.stringify(stateCriterion(criterion)).length : 0) +
+    ENTRY_OVERHEAD_CHARS
+  );
+}
+
+function itemChars(item: AnalysisItem | undefined): number {
+  return item ? JSON.stringify(stateItem(item)).length + ENTRY_OVERHEAD_CHARS : 0;
+}
+
+/**
+ * Chunk planned cells so every classifier call stays within the question cap
+ * and, when `maxRequestChars` is given, within that serialized request size.
+ * A cell larger than the budget on its own still gets a batch of one; the
+ * caller trims it (see `AnalyzeOptions.trim`).
+ */
+export function planBatches(
+  resolved: ResolvedInput,
+  maxQuestions: number = MAX_GATE_QUESTIONS,
+  maxRequestChars: number = Number.POSITIVE_INFINITY,
+  cells: PlannedCell[] = planCells(resolved),
+): PlannedCell[][] {
   if (!Number.isInteger(maxQuestions) || maxQuestions < 1) {
     throw new Error(`maxQuestions must be a positive integer, got: ${String(maxQuestions)}`);
   }
-  const cells = planCells(resolved);
+  const itemOf = new Map(resolved.items.map((item) => [item.id, item]));
+  const base = JSON.stringify(analysisState(resolved, [])).length + ENTRY_OVERHEAD_CHARS;
   const batches: PlannedCell[][] = [];
-  for (let i = 0; i < cells.length; i += maxQuestions) batches.push(cells.slice(i, i + maxQuestions));
+  let batch: PlannedCell[] = [];
+  let size = base;
+  let items = new Set<string>();
+  for (const cell of cells) {
+    const own = cellChars(resolved, cell);
+    const item = itemChars(itemOf.get(cell.itemId));
+    if (batch.length > 0 && (batch.length >= maxQuestions || size + own + (items.has(cell.itemId) ? 0 : item) > maxRequestChars)) {
+      batches.push(batch);
+      batch = [];
+      size = base;
+      items = new Set();
+    }
+    size += own + (items.has(cell.itemId) ? 0 : item);
+    batch.push(cell);
+    items.add(cell.itemId);
+  }
+  if (batch.length > 0) batches.push(batch);
   return batches;
+}
+
+/** Serialized request size of one batch, as `planBatches` estimates it. */
+export function batchChars(resolved: ResolvedInput, batch: PlannedCell[]): number {
+  return JSON.stringify(analysisState(resolved, batch)).length +
+    JSON.stringify(Object.fromEntries(batch.map((cell) => [cell.questionId, cell.question]))).length;
 }
 
 export interface AnalysisPlan {
@@ -239,6 +316,8 @@ export interface CellResult {
   probability: number | null;
   confidence: CellConfidence;
   known: boolean;
+  /** The criterion text was cut to an excerpt to fit the model's input limit. */
+  trimmed?: boolean;
 }
 
 export interface RankedItem {
@@ -317,6 +396,7 @@ function mapCell(planned: PlannedCell, criterion: AnalysisCriterion, answer: any
     probability,
     confidence: confidenceOf(probability),
     known,
+    ...(planned.trimmed ? { trimmed: true } : {}),
   };
 }
 
@@ -404,6 +484,25 @@ export interface AnalyzeOptions {
   hopPath?: string;
   modelId?: string;
   deps?: AnalyzeDeps;
+  /** The model's input limit in tokens; defaults to `classify.maxInputTokens`, then `JEV_MAX_INPUT_TOKENS`. */
+  maxInputTokens?: number;
+  /**
+   * Shorten one cell's criterion text to at most `maxChars` characters (an
+   * excerpt of the subject it embeds). Called when a single cell is too large
+   * for the input limit, before sending it or after the gateway refused it.
+   * Returns null when the text cannot get shorter; the analysis then stops
+   * with ClassifierUnavailableError.
+   */
+  trim?: (cell: { itemId: string; criterionId: string; question: string }, maxChars: number) => string | null;
+}
+
+/** How many times one oversize cell is trimmed further before the analysis stops. */
+const MAX_TRIM_ATTEMPTS = 3;
+
+/** A gateway refusal because the request exceeded the model's input limit. */
+export function inputTooLarge(result: Awaited<ReturnType<GateClassifier>> | undefined): boolean {
+  const text = `${result?.errorMessage ?? ''}`;
+  return /max_tokens_exceeded|context_length_exceeded|maximum context length|too many (input )?tokens|prompt is too long/i.test(text);
 }
 
 const EMPTY_USAGE: AnalysisUsage = { classifierCalls: 0, questions: 0, batches: 0 };
@@ -443,7 +542,9 @@ function assertClassifierAnswered(result: Awaited<ReturnType<GateClassifier>>): 
 
 export async function analyze(options: AnalyzeOptions): Promise<AnalysisResult> {
   const resolved = resolveInput(options.input);
-  const batches = planBatches(resolved, options.maxQuestions);
+  const maxInputTokens = options.maxInputTokens ?? options.classify?.maxInputTokens ?? JEV_MAX_INPUT_TOKENS;
+  const budget = requestCharBudget(maxInputTokens);
+  const batches = planBatches(resolved, options.maxQuestions, budget);
   const planned = planCells(resolved);
   const plan = estimatePlan(planned.length, batches.length);
 
@@ -472,27 +573,79 @@ export async function analyze(options: AnalyzeOptions): Promise<AnalysisResult> 
   if (!classify) throw new Error('analysis requires a classifier unless --dry-run');
 
   const cells: CellResult[] = [];
-  let questions = 0;
-  for (const batch of batches) {
+  const criterionOf = new Map(resolved.criteria.map((criterion) => [criterion.id, criterion]));
+  const itemOf = new Map(resolved.items.map((item) => [item.id, item]));
+  const counters = { calls: 0, questions: 0 };
+
+  /** Rebuild one cell with its criterion text cut to `maxChars`, or null when it cannot shrink. */
+  const trimCell = (cell: PlannedCell, maxChars: number): PlannedCell | null => {
+    const criterion = criterionOf.get(cell.criterionId);
+    const item = itemOf.get(cell.itemId);
+    if (!criterion || !item || !options.trim) return null;
+    const current = cell.question.instructions;
+    const text = options.trim({ itemId: cell.itemId, criterionId: cell.criterionId, question: criterion.question }, maxChars);
+    if (text === null) return null;
+    const question = cellQuestion(item, { ...criterion, question: text });
+    if (question.instructions.length >= current.length) return null;
+    return { ...cell, question, trimmed: true };
+  };
+
+  /** Criterion-text allowance for a single cell, given the whole-request budget. */
+  const textAllowance = (cell: PlannedCell, requestChars: number): number => {
+    const criterion = criterionOf.get(cell.criterionId);
+    const fixed = batchChars(resolved, [cell]) - (criterion ? JSON.stringify(criterion.question).length : 0);
+    return Math.max(0, Math.floor(requestChars - fixed));
+  };
+
+  const judge = async (batch: PlannedCell[], attempt: number): Promise<void> => {
+    // A lone cell already larger than the budget is trimmed before it is sent.
+    if (batch.length === 1 && attempt === 0 && batchChars(resolved, batch) > budget) {
+      const trimmed = trimCell(batch[0]!, textAllowance(batch[0]!, budget));
+      if (trimmed) batch = [trimmed];
+    }
     const questionMap: Record<string, GateQuestion> = {};
     for (const planned of batch) questionMap[planned.questionId] = planned.question;
-    const criterionOf = new Map(resolved.criteria.map((criterion) => [criterion.id, criterion]));
     const result = await classify({ state: analysisState(resolved, batch), questions: questionMap });
+    counters.calls += 1;
+    if (inputTooLarge(result)) {
+      if (batch.length > 1) {
+        // Split and retry: each half is a smaller request.
+        const half = Math.ceil(batch.length / 2);
+        await judge(batch.slice(0, half), 0);
+        await judge(batch.slice(half), 0);
+        return;
+      }
+      const cell = batch[0]!;
+      const size = batchChars(resolved, batch);
+      const trimmed = attempt < MAX_TRIM_ATTEMPTS ? trimCell(cell, textAllowance(cell, Math.floor(size / 2))) : null;
+      if (!trimmed) {
+        throw new ClassifierUnavailableError(
+          `${(result.errorMessage ?? 'input too large').replace(/\s+/g, ' ').trim().slice(0, 300)}; cell ${cell.questionId} is still too large on its own (${size} characters) after ${attempt} trim${attempt === 1 ? '' : 's'}`,
+          result.provider,
+          result.model,
+        );
+      }
+      await judge([trimmed], attempt + 1);
+      return;
+    }
     assertClassifierAnswered(result);
-    questions += batch.length;
+    counters.questions += batch.length;
     for (const planned of batch) {
       const criterion = criterionOf.get(planned.criterionId);
       if (!criterion) continue;
       cells.push(mapCell(planned, criterion, result.answers?.[planned.questionId]));
     }
-  }
+  };
+
+  for (const batch of batches) await judge(batch, 0);
+  const questions = counters.questions;
 
   const result: AnalysisResult = {
     dryRun: false,
     plan,
     questions: [],
     cells,
-    usage: { classifierCalls: batches.length, questions, batches: batches.length },
+    usage: { classifierCalls: counters.calls, questions, batches: batches.length },
     ...analytics(resolved, cells),
   };
 
@@ -505,13 +658,26 @@ export async function analyze(options: AnalyzeOptions): Promise<AnalysisResult> 
   return result;
 }
 
-/** Classifier state: shared context plus the current batch's cell roster. */
+function stateItem(item: AnalysisItem): Record<string, unknown> {
+  return { id: item.id, label: item.label ?? item.id, description: item.description ?? null };
+}
+
+/** A criterion's state entry. Its question is not repeated here: every cell's
+ * question instructions already carry it, and repeating each criterion's text
+ * for the whole matrix in every batch is what overflowed the input limit. */
+function stateCriterion(criterion: AnalysisCriterion): Record<string, unknown> {
+  return { id: criterion.id, label: criterion.label ?? criterion.id, scale: criterion.scale };
+}
+
+/** Classifier state: shared context plus the items, criteria and cells of the current batch only. */
 function analysisState(resolved: ResolvedInput, batch: PlannedCell[]): Record<string, unknown> {
+  const itemIds = new Set(batch.map((cell) => cell.itemId));
+  const criterionIds = new Set(batch.map((cell) => cell.criterionId));
   return {
     deliverable: 'categorical analysis matrix',
     context: resolved.context ?? null,
-    items: resolved.items.map((item) => ({ id: item.id, label: item.label ?? item.id, description: item.description ?? null })),
-    criteria: resolved.criteria.map((criterion) => ({ id: criterion.id, question: criterion.question, scale: criterion.scale })),
+    items: resolved.items.filter((item) => itemIds.has(item.id)).map(stateItem),
+    criteria: resolved.criteria.filter((criterion) => criterionIds.has(criterion.id)).map(stateCriterion),
     cells: batch.map((cell) => ({ itemId: cell.itemId, criterionId: cell.criterionId })),
   };
 }

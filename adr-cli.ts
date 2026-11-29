@@ -531,6 +531,7 @@ function slimFinding(finding: {id: string} & AdrGateFinding): Record<string, unk
     adrHash: finding.adrHash,
     stage: finding.stage,
     ...(finding.deliverable !== undefined ? {deliverable: finding.deliverable} : {}),
+    ...(finding.trimmed ? {trimmed: true} : {}),
     cleared: finding.cleared,
   };
 }

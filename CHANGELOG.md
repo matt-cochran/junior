@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `junior adr check` (and every `matrix analyze` caller) no longer turns a
+  failed Jev call into "uncertain" cells. A refused or failed classifier call
+  (a non-`stop` stop reason, an error message, or no answers) raises
+  `ClassifierUnavailableError`; `adr check` exits 1 naming the provider error
+  and leaves `latest.json` alone, instead of reporting thousands of unscored
+  findings as INCONCLUSIVE NO_DISCRIMINATION.
+- ADR and matrix batches fit the model's input limit. The classifier state now
+  carries only the current batch's items and criteria, without repeating each
+  criterion's question (every batch used to carry every subject's text, which
+  overflowed TypeSafe Jev with HTTP 400 `max_tokens_exceeded`). Batches are
+  sized to `classify.maxInputTokens` from catalog metadata when present, else
+  `JEV_MAX_INPUT_TOKENS` (32,768, measured against `jev-latest`; TypeSafe's
+  `/v1/models` exposes no limit), at 75% and 3 characters per token. A batch the
+  gateway still refuses as too large is split and retried; a single subject too
+  large on its own is judged on its relevant excerpt (changed lines and whole
+  hunks for a diff, applies_to or on-topic lines otherwise), and its finding is
+  marked `trimmed` ("(excerpt)" in the report). A cell that stays too large after
+  three trims stops the check loudly.
+
 ## [0.21.0] - 2026-11-23
 
 ### Added

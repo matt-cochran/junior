@@ -30,11 +30,13 @@ export type GateClassifierResult = {
  explicitModel?:boolean;
 };
 /** Injectable classifier seam. Tests supply offline mocks; live runs use the
- * installed Pi SDK (`modelRegistry.classify`). */
-export type GateClassifier = (
+ * installed Pi SDK (`modelRegistry.classify`). `maxInputTokens`, when set, is
+ * the model's input limit from its catalog metadata; batch planners size
+ * requests to it and fall back to a documented default when it is absent. */
+export type GateClassifier = ((
  context:{ state:Record<string,unknown>; questions:Record<string,GateQuestion> },
  options?:{ signal?:AbortSignal },
-)=>Promise<GateClassifierResult>;
+)=>Promise<GateClassifierResult>) & { maxInputTokens?:number };
 
 export type GateUsage = {
  input:number; output:number; totalTokens:number;
@@ -487,6 +489,9 @@ export async function createPiClassifier(modelDef:{provider:string;id:string} = 
   return { ...result, explicitModel: explicit };
  };
  (classifier as any).explicitModel = explicit;
+ // The catalog entry's context window is the model's input limit, when known.
+ const window = (model as any)?.contextWindow;
+ if (typeof window === 'number' && Number.isFinite(window) && window > 0) classifier.maxInputTokens = window;
  return classifier;
 }
 
