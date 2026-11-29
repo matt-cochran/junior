@@ -63,6 +63,7 @@ export function runCli(args, timeout = 30000, extraEnv = {}, opts = {}) {
   };
   delete env.OPENROUTER_API_KEY;
   delete env.TYPESAFE_JEV_API_KEY;
+  delete env.TYPESAFE_API_KEY;
   delete env.CPM_OPENROUTER_KEY_FILE;
   Object.assign(env, extraEnv);
   return spawnSync(NODE, [TOOLS, ...args], { encoding: "utf8", timeout, env, cwd: opts.cwd, input: opts.input });

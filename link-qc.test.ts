@@ -424,3 +424,22 @@ test('junior matrix qc --no-jev emits deterministic JSON for identical inputs', 
   const second = spawnSync(NODE, args, { encoding: 'utf8' }).stdout;
   assert.equal(first, second);
 });
+
+
+test('linkQc reports a missing pinned Typesafe key without falling back to Pi', async () => {
+ const dir=workdir();
+ writeFileSync(join(dir,'delivery.config.json'),JSON.stringify({jev:{provider:'typesafe'}}));
+ const previous=Object.fromEntries(['TYPESAFE_JEV_API_KEY','TYPESAFE_API_KEY','PI_CODING_AGENT_DIR'].map(name=>[name,process.env[name]]));
+ try {
+  delete process.env.TYPESAFE_JEV_API_KEY;
+  delete process.env.TYPESAFE_API_KEY;
+  process.env.PI_CODING_AGENT_DIR=join(dir,'empty-agent');
+  const f=fixture();
+  const result=await linkQc({hopPath:'unused',modelId:'m1',dir,deps:{callHop:f.callHop,loadHop:loadHop as any,git:liveGit}});
+  assert.match(result.jev.error!,/Jev provider typesafe requires TYPESAFE_JEV_API_KEY/);
+ } finally {
+  for (const [name,value] of Object.entries(previous)) {
+   if(value===undefined) delete process.env[name]; else process.env[name]=value;
+  }
+ }
+});

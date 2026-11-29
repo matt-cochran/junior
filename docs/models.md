@@ -6,6 +6,35 @@ Junior executes only on commodity / open-weight models. A frontier or unknown
 provider/model is refused before any classifier, worker or provider spend, and
 Jev (`typesafe/jev-1.13`) is a classifier only, never an executor.
 
+## Jev gateway
+
+Jev classification uses the same project setting in handoffs, ADR checks and
+scope proposals, `plan check --jev`, matrix analysis, link QC, and spec edge
+suggestions:
+
+```json
+{ "jev": { "provider": "typesafe" } }
+```
+
+This sends Jev requests directly to `https://api.typesafe.ai/v1/systemone`
+with model `jev-latest`. Configure `TYPESAFE_JEV_API_KEY` (or its alias
+`TYPESAFE_API_KEY`), or a `typesafe` entry in Pi's `auth.json`. An explicit
+`typesafe` setting without a key fails with `jev_provider_key_missing`; it
+never switches to OpenRouter. Task `jev.provider` overrides the project setting
+for that handoff. Invalid project settings fail before a classifier is created.
+
+The default `auto` prefers Typesafe when its key resolves and otherwise uses
+OpenRouter. Explicit `openrouter` uses Pi's classifier transport. This setting
+is separate from the coding model's `provider` and `model`. `junior doctor`
+reports each command's resolved Jev route and endpoint without printing keys.
+Companion processes receive both Typesafe key names, so their differing key
+conventions do not require two credentials.
+
+A declared `models.dataPolicy` still needs `allowUncovered: ["typesafe"]`
+to permit Typesafe's direct path, which cannot express OpenRouter routing
+preferences. Junior does not add that permission or a default data policy on
+your behalf; see [Data destinations](data-destination.md).
+
 ## Commodity-only policy
 
 `model-policy.ts` classifies a provider/model pair offline and

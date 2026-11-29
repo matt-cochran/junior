@@ -35,7 +35,7 @@ import {
 import type { MatrixDimension } from './matrix.ts';
 import type { QcFinding, QcLink } from './link-qc.ts';
 import { callHop, loadHop, type CallOutcome } from './tools/tools.ts';
-import { createPiClassifier, type GateClassifier } from './worker.ts';
+import { createProjectJevClassifier, type GateClassifier } from './worker.ts';
 import { systemClock, type Clock } from './clock.ts';
 
 const ADR_ID_PATTERN = /^ADR-(\d+)[a-z]?$/;
@@ -1104,11 +1104,11 @@ function parseCheckArgs(argv: string[]): CheckArgs {
   return args;
 }
 
-async function runAdrCheck(argv: string[]): Promise<number> {
+async function runAdrCheck(argv: string[], options: RunAdrOptions): Promise<number> {
   const args = parseCheckArgs(argv);
   if (!args.hop) throw new Error('matrix adr check requires --hop <hop.json>');
   if (!args.model) throw new Error('matrix adr check requires --model <modelId>');
-  const classify = await createPiClassifier();
+  const classify = (await createProjectJevClassifier(options.cwd ?? process.cwd())).classify;
   const result = await adrCheck({
     dir: args.dir,
     hopPath: args.hop,
@@ -1130,7 +1130,7 @@ export async function runAdr(argv: string[], options: RunAdrOptions = {}): Promi
     if (subcommand === 'new') return await runAdrNew(argv.slice(1));
     if (subcommand === 'lint') return await runAdrLint(argv.slice(1), options);
     if (subcommand === 'sync') return await runAdrSync(argv.slice(1));
-    if (subcommand === 'check') return await runAdrCheck(argv.slice(1));
+    if (subcommand === 'check') return await runAdrCheck(argv.slice(1), options);
     process.stderr.write(`${ADR_USAGE}\n`);
     return 1;
   } catch (err) {
