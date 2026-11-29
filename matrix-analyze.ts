@@ -40,7 +40,7 @@ import fs from 'node:fs';
 import {
   CONFIDENCE_THRESHOLD,
   MAX_GATE_QUESTIONS,
-  createPiClassifier,
+  createProjectJevClassifier,
   type GateClassifier,
   type GateQuestion,
 } from './worker.ts';
@@ -730,7 +730,7 @@ export async function runAnalyze(argv: string[]): Promise<number> {
   try {
     const raw = JSON.parse(fs.readFileSync(args.inputPath as string, 'utf8')) as AnalysisInput;
     const input: AnalysisInput = args.preset ? { ...raw, preset: args.preset } : raw;
-    const classify = args.dryRun ? undefined : await createPiClassifier();
+    const classify = args.dryRun ? undefined : (await createProjectJevClassifier(process.cwd())).classify;
     const result = await analyze({
       input,
       classify,

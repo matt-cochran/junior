@@ -10,9 +10,11 @@
 // without loading Pi. Pi loads the default export via `pi -e <path>`.
 // ---------------------------------------------------------------------------
 
-import { resolve, relative, isAbsolute, delimiter } from 'node:path';
+import { resolve, relative, isAbsolute, delimiter, dirname, join, basename, sep } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
 import { COMMAND_PLACEMENT_ERROR, decideCommand, parseCommandPolicy, tokenizeCommand } from './command-policy.ts';
 import { POLICY_GUARD_ERROR, guardCommand, guardRawCommand } from './command-guards.ts';
+import { gitCommonDir, repoStoreDir } from './repo-scope.ts';
 import type { PolicyEvent } from './policy-events.ts';
 
 /** Everything `guardBashInput` may read from the environment. */
@@ -34,10 +36,22 @@ function writeRoots(env:GuardEnv|undefined):string[] {
 
 export const CROSSMATRIX_STORE_REASON='Junior: the .crossmatrix/ store is read only through `junior matrix context|files|features|stale` (or the crossmatrix MCP); do not read its files.';
 
-export const APPROVAL_STORE_REASON='Junior: the approval stores (.junior/budget-approvals.json, .delivery/external-context-consent.json) are written only by `junior auth budget approve` and `junior auth consent grant` run by a human on a terminal.';
+export const APPROVAL_STORE_REASON='Junior: the approval stores (.junior/budget-approvals.json, .delivery/external-context-consent.json, and the repository stores <git common dir>/junior/external-context-consent.json and model-approvals.json) are written only by `junior auth budget approve`, `junior auth consent grant [--scope repo]` and `junior model approve --scope repo` run by a human on a terminal.';
 
 /** Human approval records, relative to the execution checkout or source root. */
 const APPROVAL_STORE_FILES=['.junior/budget-approvals.json','.delivery/external-context-consent.json'];
+
+/** The repository approval store directories (`<git common dir>/junior`) of
+ * every root. A linked worktree's common dir is outside the checkout, so the
+ * relative store list alone would not cover it. */
+function repoStoreDirs(roots:string[]):string[] {
+ const out:string[]=[];
+ for (const root of roots) {
+  const common=gitCommonDir(root);
+  if (common) { const dir=repoStoreDir(common); if (!out.includes(dir)) out.push(dir); }
+ }
+ return out;
+}
 
 /** Read-type tools that may name a file or directory directly. */
 const PATH_READ_TOOLS=new Set(['read','grep','find','ls']);
@@ -54,12 +68,41 @@ function mentionsStore(command:string):boolean {
  return /(?:^|[\\/\s'"`=])\.crossmatrix(?:[\\/]|(?=$|[\s'";&|)]))/.test(command);
 }
 
+/** `target` with symlinks resolved: the realpath of its nearest existing
+ * ancestor joined with the not-yet-existing remainder. A symlinked checkout
+ * or a symlinked route into the main checkout therefore cannot slip a write
+ * past a path comparison. */
+function realTarget(target:string):string {
+ let head=resolve(target);
+ const tail:string[]=[];
+ for (;;) {
+  try { if (existsSync(head)) return join(realpathSync(head), ...tail); } catch { /* fall through */ }
+  const parent=dirname(head);
+  if (parent === head) return resolve(target);
+  tail.unshift(basename(head));
+  head=parent;
+ }
+}
+
+export const GIT_METADATA_REASON='Junior: workers do not write git metadata (.git files or directories) with write or edit; use git commands for repository changes.';
+
+/** True when a resolved path names a `.git` entry or a path inside one. */
+function insideGitMetadata(target:string):boolean {
+ return target.split(sep).includes('.git');
+}
+
 /** True when `target` resolves to one of the human approval store files under
- * an allowed root. Only the exact file is guarded, not a similarly named file
- * in another directory. */
-function insideApprovalStore(target:string, roots:string[]):boolean {
- const resolved=resolve(target);
- for (const root of roots) for (const file of APPROVAL_STORE_FILES) if (resolve(root,file)===resolved) return true;
+ * an allowed root, or anywhere inside a repository approval store directory.
+ * Only the exact project file is guarded, not a similarly named file in
+ * another directory. */
+function insideApprovalStore(target:string, roots:string[], repoDirs:string[]):boolean {
+ const candidates=[resolve(target), realTarget(target)];
+ for (const resolved of candidates) {
+  for (const root of roots) for (const file of APPROVAL_STORE_FILES) {
+   if (resolve(root,file)===resolved || realTarget(resolve(root,file))===resolved) return true;
+  }
+  for (const dir of repoDirs) if (within(dir, resolved)) return true;
+ }
  return false;
 }
 
@@ -67,7 +110,21 @@ function insideApprovalStore(target:string, roots:string[]):boolean {
  * token: the name is not part of a longer file name, so a redirect such as
  * `>budget-approvals.json` is caught and `budget-approvals.json.md` is not. */
 function mentionsApprovalStore(command:string):boolean {
- return /(?<![\w.-])(?:budget-approvals|external-context-consent)\.json(?![\w.-])/.test(command);
+ return /(?<![\w.-])(?:budget-approvals|external-context-consent|model-approvals)\.json(?![\w.-])/.test(command);
+}
+
+/** True when a bash command names a repository approval store directory: its
+ * absolute path, or a `.git/junior` path token (so `cd .git/junior && mv x y`
+ * is caught even without naming a store file). */
+function mentionsRepoStore(command:string, repoDirs:string[]):boolean {
+ if (/(?:^|[\\/\s'"`=])\.git[\\/]+junior(?=$|[\\/\s'"`;&|)])/.test(command)) return true;
+ for (const dir of repoDirs) {
+  for (let at=command.indexOf(dir); at !== -1; at=command.indexOf(dir, at+dir.length)) {
+   const next=command.charAt(at+dir.length);
+   if (next === '' || !/[\w.-]/.test(next)) return true;
+  }
+ }
+ return false;
 }
 
 /** A command that is itself the sanctioned store interface, not a file read.
@@ -95,7 +152,8 @@ export function guardPathAccess(toolName:string, input:any, env:GuardEnv, cwd:st
  if (toolName === 'write' || toolName === 'edit') {
   const path=input && typeof input === 'object' ? input.path : undefined;
   if (typeof path === 'string' && path.trim() && insideStore(resolve(cwd,path),storeRoots)) return { block:true, reason:CROSSMATRIX_STORE_REASON };
-  if (typeof path === 'string' && path.trim() && insideApprovalStore(resolve(cwd,path),storeRoots)) return { block:true, reason:APPROVAL_STORE_REASON };
+  if (typeof path === 'string' && path.trim() && insideApprovalStore(resolve(cwd,path),storeRoots,repoStoreDirs(storeRoots))) return { block:true, reason:APPROVAL_STORE_REASON };
+  if (typeof path === 'string' && path.trim() && (insideGitMetadata(resolve(cwd,path)) || insideGitMetadata(realTarget(resolve(cwd,path))))) return { block:true, reason:GIT_METADATA_REASON };
   const roots=writeRoots(env);
   if (!roots.length) return null;
   if (typeof path !== 'string' || !path.trim()) return null;
@@ -110,6 +168,7 @@ export function guardPathAccess(toolName:string, input:any, env:GuardEnv, cwd:st
   if (typeof command !== 'string') return null;
   if (!isStoreCli(command) && mentionsStore(command)) return { block:true, reason:CROSSMATRIX_STORE_REASON };
   if (mentionsApprovalStore(command)) return { block:true, reason:APPROVAL_STORE_REASON };
+  if (mentionsRepoStore(command, repoStoreDirs(storeRoots))) return { block:true, reason:APPROVAL_STORE_REASON };
   const source=env?.JUNIOR_PI_SOURCE_ROOT;
   if (typeof source !== 'string' || !source.trim()) return null;
   const root=resolve(source);

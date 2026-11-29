@@ -6,7 +6,7 @@ Three separate controls decide what is allowed. They answer different questions.
 
 | Control | Question it answers | Where it lives |
 |---|---|---|
-| **Consent** | May repository text leave this machine at all, for this project and provider? | `junior auth consent grant <provider> --project <dir>` |
+| **Consent** | May repository text leave this machine at all, for this project (or every worktree of this repository) and provider? | `junior auth consent grant <provider> [--scope repo] --project <dir>` |
 | **Model policy** | Which model may run? Junior refuses frontier and unknown vendors, and a non-default model needs your approval. | `models.*` in `delivery.config.json`, `junior model ...` |
 | **Data policy** | Who may process the request, under what data terms, and where? | `models.dataPolicy` in `delivery.config.json` (ADR 0017) |
 
@@ -52,7 +52,8 @@ back from one provider to another. The data policy is how you constrain that.
   set they are refused unless you list them in `allowUncovered`.
 - **Consent covers the destination.** `junior auth consent grant` shows the providers and regions your policy
   allows and records the policy. Widening the policy later (removing a constraint, adding a provider or region,
-  allowing fallbacks) means the next run asks for consent again.
+  allowing fallbacks) means the next run asks for consent again. A repository-scoped grant (`--scope repo`) is
+  checked against each worktree's own policy, so a branch that widens it asks again only in that worktree.
 
 ### What Junior cannot guarantee
 

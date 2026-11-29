@@ -178,8 +178,22 @@ test('Companion environment includes the openrouter key when only it resolves', 
 });
 test('Companion environment includes the typesafe key when it resolves', () => {
   const out = companionGatewayEnv(deps({ env: { TYPESAFE_JEV_API_KEY: 'ts-key' } }));
-  assert.deepEqual(out, { TYPESAFE_JEV_API_KEY: 'ts-key' });
+  assert.deepEqual(out, { TYPESAFE_JEV_API_KEY: 'ts-key', TYPESAFE_API_KEY: 'ts-key' });
 });
 test('Companion environment is empty when no gateway key resolves', () => {
   assert.deepEqual(companionGatewayEnv(deps()), {});
+});
+
+
+test('Typesafe accepts TYPESAFE_API_KEY before stored credentials', () => {
+  assert.equal(resolveGatewayKey('typesafe', deps({env:{TYPESAFE_API_KEY:' alias-key '}, readAuthFile:()=>auth('typesafe',{type:'api',key:'stored'})})), 'alias-key');
+});
+test('Typesafe canonical key wins over its alias', () => {
+  assert.equal(resolveGatewayKey('typesafe', deps({env:{TYPESAFE_JEV_API_KEY:'canonical', TYPESAFE_API_KEY:'alias'}})), 'canonical');
+});
+test('Typesafe blank canonical key permits the alias', () => {
+  assert.equal(resolveGatewayKey('typesafe', deps({env:{TYPESAFE_JEV_API_KEY:'  ', TYPESAFE_API_KEY:'alias'}})), 'alias');
+});
+test('Companions receive both Typesafe key names from the alias', () => {
+  assert.deepEqual(companionGatewayEnv(deps({env:{TYPESAFE_API_KEY:'alias'}})), {TYPESAFE_JEV_API_KEY:'alias', TYPESAFE_API_KEY:'alias'});
 });

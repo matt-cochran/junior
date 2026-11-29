@@ -218,6 +218,10 @@ export type GatewayKindStatus = {
 export type JevGatewayStatus = {
  provider:JevProvider;
  resolved:GatewayKind|null;
+ /** Every listed command uses the shared project Jev gateway. */
+ routes?:Record<string, GatewayKind|null>;
+ endpoint?:string;
+ transport?:'pi'|'http';
  /** Present only when an explicit provider lacks its key or the configured
   * value is invalid. The message never contains a key value (ADR-0006 R5). */
  error?:string;
@@ -260,15 +264,14 @@ export function inspectLitellm(deps:SetupDeps = {}):LitellmStatus {
  return {defined:true, keySource:'models.json', keyConfigured:true, models};
 }
 
-/** Read `jev.provider` from the project config in `cwd`; a missing file, a
- * malformed document or a missing key yields `auto`. Never throws. */
+/** Read `jev.provider` from project config. Missing means auto; malformed
+ * configuration is reported as an error by inspectGateways. */
 function readJevProvider(cwd:string, deps:SetupDeps):unknown {
  const path=join(cwd,'delivery.config.json');
- try {
-  if (!exists(deps,path)) return 'auto';
-  const j=JSON.parse(readText(deps,path));
-  return j?.jev?.provider ?? 'auto';
- } catch { return 'auto'; }
+ if (!exists(deps,path)) return 'auto';
+ const j=JSON.parse(readText(deps,path));
+ const value=j?.jev?.provider;
+ return value === undefined ? 'auto' : value;
 }
 
 /** Report each gateway kind's configuration and source, plus the resolved Jev
@@ -279,20 +282,24 @@ export function inspectGateways(cwd:string, deps:SetupDeps = {}):GatewaysResult 
  const gatewayDeps={ env, readAuthFile: deps.readFile ? (p:string)=>readText(deps,p) : undefined };
  const kinds=GATEWAY_KINDS.map((kind):GatewayKindStatus => {
   const gateway=GATEWAYS[kind];
-  const fromEnv=env[gateway.keyEnv];
-  if (typeof fromEnv==='string' && fromEnv.trim()) return { kind, keyEnv:gateway.keyEnv, configured:true, source:'env' };
+  for (const name of [gateway.keyEnv, ...(gateway.keyAliases ?? [])]) {
+   const fromEnv=env[name];
+   if (typeof fromEnv==='string' && fromEnv.trim()) return { kind, keyEnv:name, configured:true, source:'env' };
+  }
   const key=resolveGatewayKey(kind, gatewayDeps);
   return { kind, keyEnv:gateway.keyEnv, configured:!!key, source:key ? 'auth' : null };
  });
  const litellm=inspectLitellm(deps);
- const raw=readJevProvider(cwd, deps);
+ const commands=['handoff', 'adr check', 'adr check-tickets', 'adr scope', 'plan check --jev', 'matrix analyze', 'matrix adr check', 'matrix qc', 'matrix plan-from-spec --suggest-edges'];
+ const routes=(kind:GatewayKind|null)=>Object.fromEntries(commands.map(command=>[command, kind]));
  let provider:JevProvider='auto';
  try {
-  provider=validateJevProvider(raw);
-  const resolved=resolveJevGateway(provider, gatewayDeps);
-  return { kinds, jev:{ provider, resolved:resolved?.kind ?? null }, litellm };
+  provider=validateJevProvider(readJevProvider(cwd, deps));
+  const resolved=resolveJevGateway(provider, {...gatewayDeps, policy:readDataPolicy(cwd)});
+  return { kinds, jev:{ provider, resolved:resolved?.kind ?? null, routes:routes(resolved?.kind ?? null),
+   ...(resolved ? { endpoint:`${resolved.baseUrl}/v1/systemone`, transport:resolved.transport } : {}) }, litellm };
  } catch (err) {
-  return { kinds, jev:{ provider, resolved:null, error:err instanceof Error ? err.message : String(err) }, litellm };
+  return { kinds, jev:{ provider, resolved:null, routes:routes(null), error:err instanceof Error ? err.message : String(err) }, litellm };
  }
 }
 

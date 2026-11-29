@@ -701,3 +701,22 @@ test('the gate reports its plan and then each judged rule to progress', async (t
     {phase: 'judge', adrIndex: 1, adrs: 1, adrId: 'ADR-0001', cellsDone: 3, cells: 3},
   ]);
 });
+
+test('a large rule reports completed cells before its next classifier batch begins', async (t) => {
+  const {root, adrs, config} = seed(t);
+  const events: Array<{phase: string; cellsDone?: number}> = [];
+  const base = fakeClassifier().classify;
+  let calls = 0;
+  let progressBeforeSecondBatch: number | undefined;
+  const classify: GateClassifier = async (context, options) => {
+    calls += 1;
+    if (calls === 2) progressBeforeSecondBatch = events.at(-1)?.cellsDone;
+    return base(context, options);
+  };
+  const result = await run(root, config, classify, {
+    adrs,
+    subjects: fileRows(45),
+    progress: (event) => events.push(event),
+  });
+  assert.ok(progressBeforeSecondBatch !== undefined && progressBeforeSecondBatch > 0 && progressBeforeSecondBatch < result.checked);
+});

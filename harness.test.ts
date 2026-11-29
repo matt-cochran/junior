@@ -229,6 +229,9 @@ test('mergeStoreDenyRules on empty settings writes the current Claude deny list'
   'Bash(jq * .crossmatrix*)',
   'Edit(./.junior/budget-approvals.json)',
   'Edit(./.delivery/external-context-consent.json)',
+  'Edit(./.git/junior/**)',
+  'Edit(//**/junior/external-context-consent.json)',
+  'Edit(//**/junior/model-approvals.json)',
  ]);
 });
 
@@ -240,6 +243,17 @@ test('mergeStoreDenyRules installs the budget approvals deny rule', () => {
 test('mergeStoreDenyRules installs the external context consent deny rule', () => {
  const deny = (mergeStoreDenyRules({}).settings.permissions as any).deny;
  assert.equal(deny.includes('Edit(./.delivery/external-context-consent.json)'), true);
+});
+
+test('mergeStoreDenyRules installs the main-checkout repository store deny rule', () => {
+ const deny = (mergeStoreDenyRules({}).settings.permissions as any).deny;
+ assert.equal(deny.includes('Edit(./.git/junior/**)'), true);
+});
+
+test('inspectStoreDenyRules reports a 0.21 deny list without repository-store rules as outdated', () => {
+ const settings = JSON.stringify({ permissions: { deny: CLAUDE_STORE_DENY_RULES.filter((rule) => !rule.includes('junior/')) } });
+ const state = inspectStoreDenyRules('/project', { existsSync: () => true, readFileSync: () => settings }).state;
+ assert.equal(state, 'outdated');
 });
 
 test('inspectStoreDenyRules reports a crossmatrix list without approval-store rules as outdated', () => {
@@ -272,6 +286,9 @@ test('inspectStoreDenyRules reports the current Claude deny list as present', ()
     'Bash(jq * .crossmatrix*)',
     'Edit(./.junior/budget-approvals.json)',
     'Edit(./.delivery/external-context-consent.json)',
+    'Edit(./.git/junior/**)',
+    'Edit(//**/junior/external-context-consent.json)',
+    'Edit(//**/junior/model-approvals.json)',
    ],
   },
  });
@@ -362,6 +379,9 @@ test('mergeStoreDenyRules migrates the 0.16.0 list while preserving a user rule'
   'Bash(cat .crossmatrix*)',
   'Edit(./.junior/budget-approvals.json)',
   'Edit(./.delivery/external-context-consent.json)',
+  'Edit(./.git/junior/**)',
+  'Edit(//**/junior/external-context-consent.json)',
+  'Edit(//**/junior/model-approvals.json)',
  ]);
 });
 
