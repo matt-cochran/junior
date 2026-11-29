@@ -81,7 +81,25 @@ function bashMatches(spec: string, command: string): boolean {
   return globMatches(spec, command);
 }
 
+/** An absolute `//` rule as a regex: `**` spans any number of segments
+ * (including none), `*` stays inside one segment. */
+function absoluteGlob(pattern: string): RegExp {
+  let out = '';
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === '*' && pattern[i + 1] === '*') {
+      if (pattern[i + 2] === '/') { out += '(?:[^/]*/)*'; i += 2; } else { out += '.*'; i += 1; }
+      continue;
+    }
+    if (ch === '*') { out += '[^/]*'; continue; }
+    out += ch.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${out}$`, 's');
+}
+
 function pathMatches(spec: string, path: string): boolean {
+  // `//abs/path` is an absolute filesystem path in Claude Code rules.
+  if (spec.startsWith('//')) return path.startsWith('/') && absoluteGlob(spec.slice(1)).test(path);
   const normalizedPath = normalizePath(path);
   if (spec.endsWith('/**')) {
     const base = normalizePath(spec.slice(0, -3));

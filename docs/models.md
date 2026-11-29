@@ -134,9 +134,9 @@ The request names the `profile` (or null for an explicit contract model), the
 `provider` and `model`, the `defaultModel` it would replace, the Jev
 `confidence` and matched `strengths` when there are any, a `reason`, the
 `price` delta against the default (see below), and an `approve` object with the
-`run` and `project` commands.
+`run`, `project` and `repo` commands.
 
-An approval applies at one of three scopes, most specific first:
+An approval applies at one of four scopes, most specific first:
 
 - **run**: `--approve-model <key>` on `junior handoff` or `junior run` (the
   contract's `approveModel`).
@@ -145,12 +145,21 @@ An approval applies at one of three scopes, most specific first:
   `junior plan contracts` copies onto every skeleton.
 - **project**: `models.approved` in `delivery.config.json`, written by
   `junior model approve <key>` and removed by `junior model revoke <key>`.
+- **repo**: every worktree of one git repository, recorded in
+  `<git common dir>/junior/model-approvals.json` by
+  `junior model approve <key> --scope repo` and removed by
+  `junior model revoke <key> --scope repo`. Approving at this scope needs a
+  human at a terminal who types back the shown code (an agent shell without
+  one gets `E_HUMAN_APPROVAL_REQUIRED` and nothing is written). A separate
+  clone or fork inherits nothing, and a copied or moved repository fails
+  closed. `junior model status` reports the list as `repoApproved` and the
+  store as `repoApprovalPath`.
 
 A key is a roster profile id or a model id; either matches. The default profile
 never needs approval, and `junior model approve general` is a no-op.
 `junior model approve` refuses a key that is not commodity. An applied approval
 is recorded on `modelRouting.approval` as `{ source, key }` with `source` one of
-`run`, `plan` or `project`.
+`run`, `plan`, `project` or `repo`.
 
 `models.unapproved` controls what happens when a valid non-default target lacks
 consent: `ask` (default) stops for approval, while `default` records the

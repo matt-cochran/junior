@@ -403,7 +403,7 @@ export const ROUTES: readonly Route[] = [
     then: [
       'junior model list',
       'junior model upgrade',
-      'junior model approve <key>',
+      'junior model approve <key> [--scope repo]',
     ],
   },
 ];

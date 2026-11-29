@@ -76,6 +76,10 @@ const DENIED_CALLS: ReadonlyArray<{ name: string; call: PermissionCall }> = [
   { name: 'cat .crossmatrix/README.md', call: { tool: 'Bash', command: 'cat .crossmatrix/README.md' } },
   { name: 'Read .crossmatrix/state/a.json', call: { tool: 'Read', path: '.crossmatrix/state/a.json' } },
   { name: 'Edit ./.crossmatrix/x', call: { tool: 'Edit', path: './.crossmatrix/x' } },
+  { name: 'Edit ./.git/junior/model-approvals.json', call: { tool: 'Edit', path: './.git/junior/model-approvals.json' } },
+  { name: 'Edit ./.git/junior/staged.tmp', call: { tool: 'Edit', path: './.git/junior/staged.tmp' } },
+  { name: 'Edit of a linked worktree common-dir consent store', call: { tool: 'Edit', path: '/home/u/src/repo/.git/junior/external-context-consent.json' } },
+  { name: 'Edit of a linked worktree common-dir model approval store', call: { tool: 'Edit', path: '/srv/repo.git/junior/model-approvals.json' } },
 ];
 
 for (const { name, call } of DENIED_CALLS) {
@@ -88,6 +92,9 @@ const ALLOWED_CALLS: ReadonlyArray<{ name: string; call: PermissionCall }> = [
   { name: 'grep -r x src/', call: { tool: 'Bash', command: 'grep -r x src/' } },
   { name: 'cat README.md', call: { tool: 'Bash', command: 'cat README.md' } },
   { name: 'Read src/a.ts', call: { tool: 'Read', path: 'src/a.ts' } },
+  { name: 'Read of the repository consent store', call: { tool: 'Read', path: '/home/u/src/repo/.git/junior/external-context-consent.json' } },
+  { name: 'Edit of another file in a junior directory', call: { tool: 'Edit', path: '/home/u/src/junior/model-policy.ts' } },
+  { name: 'Edit ./src/junior.ts', call: { tool: 'Edit', path: './src/junior.ts' } },
 ];
 
 for (const { name, call } of ALLOWED_CALLS) {
@@ -147,4 +154,16 @@ test('rule for another tool never matches the call', () => {
 
 test('the 0.16.0 cat prefix rule does not deny reading a file inside the store', () => {
   assert.equal(ruleMatches('Bash(cat .crossmatrix:*)', { tool: 'Bash', command: 'cat .crossmatrix/README.md' }), false);
+});
+
+test('an absolute double-star rule matches a file directly under the root', () => {
+  assert.equal(ruleMatches('Edit(//**/junior/a.json)', { tool: 'Edit', path: '/junior/a.json' }), true);
+});
+
+test('an absolute double-star rule does not match a relative path', () => {
+  assert.equal(ruleMatches('Edit(//**/junior/a.json)', { tool: 'Edit', path: 'junior/a.json' }), false);
+});
+
+test('an absolute double-star rule does not match a longer file name', () => {
+  assert.equal(ruleMatches('Edit(//**/junior/a.json)', { tool: 'Edit', path: '/x/junior/a.json.bak' }), false);
 });

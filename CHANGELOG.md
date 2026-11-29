@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Repository-scoped (per-project) approvals. One human grant now covers a git
+  repository and every one of its worktrees, including Junior's own isolation
+  worktrees, instead of one grant per worktree directory.
+  `junior auth consent grant <provider> --scope repo` records external-context
+  consent in `<git common dir>/junior/external-context-consent.json`, and
+  `junior model approve <key> --scope repo` records a model approval in
+  `<git common dir>/junior/model-approvals.json`. Git never commits, pushes or
+  clones that directory, so a separate clone or fork inherits nothing. Each
+  record's token binds the realpath of the common directory and is checked on
+  every read, so a copied (`cp -r`) or moved repository fails closed with
+  `consent recorded for a different repository path; grant again`. The common
+  directory is resolved from the filesystem only (never `git`, never
+  `GIT_DIR`/`GIT_COMMON_DIR`). Both repository grants require a human at a
+  terminal with the typed-back code (`E_HUMAN_APPROVAL_REQUIRED` in an agent
+  shell without one, nothing recorded on refusal), and the prompt names the
+  repository it covers. A project record still wins over a repository record;
+  per-directory grants and project-only behaviour are unchanged. The ADR 0017
+  R6 widening check runs against each worktree's own policy, so a branch that
+  widens `models.dataPolicy` loses the repository grant only in that worktree.
+  `junior auth consent remove --scope project|repo|all` removes at either or
+  both scopes and reports `stillGranted` when the other scope still applies;
+  `junior auth consent status` shows both scopes and its per-provider output
+  adds `sources`. Consent `source` and `modelRouting.approval.source` gain
+  `repo` (precedence run > plan > project > repo), `junior model status` adds
+  `repoApproved` and `repoApprovalPath`, and consent and model approval
+  requests add a `repo` command.
+- The Pi guard blocks worker `write`/`edit` anywhere in a repository approval
+  store and bash that names `model-approvals.json`, a `.git/junior` path or the
+  absolute store directory, from the main checkout or any linked worktree.
+  Store paths are compared after resolving symlinks, and worker `write`/`edit`
+  of any `.git` entry (a planted `sub/.git`, a rewritten worktree `.git` file,
+  `.git/config`) is blocked.
+- Repository grants use a strict human check: they refuse an agent marker even
+  on a terminal (so a pseudo-terminal that echoes the code back is refused),
+  refuse when an ancestor process is an agent (Linux `/proc`: agent markers or
+  the `claude`, `codex`, `pi`, `cursor-agent` executables), and refuse a shell
+  with no terminal even without agent markers. Project-scoped grants keep the
+  0.21.0 check.
+- A `.git` file is trusted only when git's back-pointers agree: a linked
+  worktree's admin dir must be under `<common>/worktrees/` with a `gitdir` file
+  naming this checkout, and a submodule's `core.worktree` must name this
+  checkout. A planted, rewritten or symlinked `.git` entry resolves to no
+  repository, so it cannot borrow another repository's grant.
+  Claude Code deny rules add `Edit(./.git/junior/**)`,
+  `Edit(//**/junior/external-context-consent.json)` and
+  `Edit(//**/junior/model-approvals.json)`; `junior doctor` reports existing
+  deny lists as outdated until `junior setup --yes` runs again.
+
 ## [0.21.0] - 2026-11-23
 
 ### Added

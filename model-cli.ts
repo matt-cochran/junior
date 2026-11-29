@@ -19,11 +19,13 @@
 // ---------------------------------------------------------------------------
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { classifyModel } from './model-policy.ts';
 import { loadModelConfig, type ModelConfig } from './roster.ts';
 import { catalogIds, modelUpdates, priceComparable, priceDelta, type ModelUpdate, type PriceDelta, type PriceProvenance } from './model-updates.ts';
 import type { CatalogFetch, ModelPrice } from './models.ts';
+import { requireHuman, type HumanApprovalOptions } from './human-approval.ts';
+import { gitCommonDir, updateRepoModelApproval } from './repo-scope.ts';
 
 export type ModelChange = { profile: string; from: string; to: string; isDefault: boolean; price: PriceDelta };
 export type ModelRefusal = { profile: string; to: string; reason: string };
@@ -167,6 +169,9 @@ export interface ModelCommandDeps {
   confirm?: (q: string) => Promise<boolean>;
   fetch?: CatalogFetch;
   out?: (s: string) => void;
+  /** Human-approval seam for a repository-scoped `approve` (tests inject the
+   * terminal and prompt). */
+  humanApproval?: HumanApprovalOptions;
 }
 
 /** Ask a yes/no question on the real terminal; only used by the default path. */
@@ -195,7 +200,7 @@ function parseModel(argv: string[]): ParsedModel {
   const flags = new Set<string>();
   const values: Record<string, string> = {};
   let positional: string | null = null;
-  const valueFlags = new Set(['--vendor', '--profile', '--to']);
+  const valueFlags = new Set(['--vendor', '--profile', '--to', '--scope']);
   const allowedFlags = new Set<string>([
     ...(sub === 'status' || sub === 'list' ? ['--online', '--offline'] : []),
     ...(sub === 'upgrade' ? ['--online', '--offline', '--dry-run', '--yes'] : []),
@@ -221,6 +226,10 @@ function parseModel(argv: string[]): ParsedModel {
     positional = arg;
   }
   if (positional !== null && sub !== 'approve' && sub !== 'revoke') throw Error(`Unexpected argument for model ${sub}: ${positional}`);
+  if (values['--scope'] !== undefined) {
+    if (sub !== 'approve' && sub !== 'revoke') throw Error(`Unknown option for model ${sub}: --scope`);
+    if (values['--scope'] !== 'project' && values['--scope'] !== 'repo') throw Error('Option --scope must be project or repo');
+  }
   return { sub, flags, values, positional };
 }
 
@@ -289,6 +298,8 @@ export async function runModelCommand(argv: string[], deps: ModelCommandDeps = {
       routing: config.routing,
       autoUpgrade: config.autoUpgrade,
       approved: config.approved,
+      repoApproved: config.repoApproved,
+      repoApprovalPath: config.repoApprovalPath,
       unapproved: config.unapproved,
       priceTolerance: config.priceTolerance,
       roster: config.roster.map((p) => ({ profile: p.id, provider: p.provider, model: p.model, default: p.id === config.defaultProfile, price: catalog.prices[p.model] ?? null })),
@@ -319,7 +330,7 @@ export async function runModelCommand(argv: string[], deps: ModelCommandDeps = {
   if (parsed.sub === 'approve' || parsed.sub === 'revoke') {
     const key = parsed.positional;
     if (!key) {
-      return { exitCode: 1, result: { error: `Usage: junior model ${parsed.sub} <profile|model>` } };
+      return { exitCode: 1, result: { error: `Usage: junior model ${parsed.sub} <profile|model> [--scope project|repo]` } };
     }
     const config = loadModelConfig(cwd);
     const profile = config.roster.find((p) => p.id === key) ?? null;
@@ -335,6 +346,7 @@ export async function runModelCommand(argv: string[], deps: ModelCommandDeps = {
     const approved = parsed.sub === 'approve'
       ? [...config.approved.filter((k) => k !== key), key]
       : config.approved.filter((k) => k !== key);
+    if (parsed.values['--scope'] === 'repo') return runRepoApproval(parsed.sub as 'approve' | 'revoke', key, cwd, env, deps);
     const changed = writeApproved(cwd, approved);
     return { exitCode: 0, result: { approved, key, changed } };
   }
@@ -342,6 +354,39 @@ export async function runModelCommand(argv: string[], deps: ModelCommandDeps = {
   if (parsed.sub === 'upgrade') return runModelUpgrade(parsed, deps, cwd, env, isTTY, out);
 
   return { exitCode: 1, result: { error: `Unknown model subcommand: ${parsed.sub || '(none)'}` } };
+}
+
+/**
+ * Approve or revoke one model key for every worktree of this git repository.
+ * Approving widens which models may run for the whole repository, so it needs
+ * a human at a terminal (the same typed-back code as consent grants; an agent
+ * shell without a terminal gets E_HUMAN_APPROVAL_REQUIRED and nothing is
+ * written). Revoking narrows and stays ungated.
+ */
+async function runRepoApproval(
+  sub: 'approve' | 'revoke',
+  key: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  deps: ModelCommandDeps,
+): Promise<{ exitCode: number; result: any }> {
+  const repository = gitCommonDir(cwd);
+  if (!repository) return { exitCode: 1, result: { error: `repo scope needs a git repository: ${resolve(cwd)} is not inside one` } };
+  if (sub === 'approve') {
+    const action = `junior model approve ${key} --scope repo`;
+    try {
+      await requireHuman(action, {
+        ...(deps.humanApproval ?? {}),
+        env: deps.humanApproval?.env ?? env,
+        detail: `This approves '${key}' for every worktree of the repository at ${repository}.`,
+        requireTerminal: true,
+      });
+    } catch (err) {
+      return { exitCode: 1, result: { error: err instanceof Error ? err.message : String(err), key, scope: 'repo' } };
+    }
+  }
+  const updated = updateRepoModelApproval(cwd, key, sub);
+  return { exitCode: 0, result: { repoApproved: updated.approved, key, changed: updated.changed, scope: 'repo', repository: updated.repository, path: updated.path } };
 }
 
 /**

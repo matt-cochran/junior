@@ -151,7 +151,7 @@ async function classifierFor(deps: AdrCliDeps, root: string): Promise<GateClassi
   const created = await createJevClassifier();
   const consent = readExternalContextConsent(root, created.gateway);
   if (!consent.granted) {
-    return {consentRequired: `external-context consent required: an ADR check sends ADR and work text to ${created.gateway}; run junior auth consent grant ${created.gateway} --project ${root}${consent.reason ? ` (${consent.reason})` : ''}`};
+    return {consentRequired: `external-context consent required: an ADR check sends ADR and work text to ${created.gateway}; run junior auth consent grant ${created.gateway} --project ${root} (or --scope repo to cover every worktree of this repository)${consent.reason ? ` (${consent.reason})` : ''}`};
   }
   return created.classify;
 }
@@ -1054,7 +1054,7 @@ async function scopeClassifier(
   const created = await createJevClassifier();
   const consent = readExternalContextConsent(root, created.gateway);
   if (!consent.granted) {
-    return failure(out, `external-context consent required: an ADR check sends ADR and work text to ${created.gateway}; run junior auth consent grant ${created.gateway} --project ${root}${consent.reason ? ` (${consent.reason})` : ''}`);
+    return failure(out, `external-context consent required: an ADR check sends ADR and work text to ${created.gateway}; run junior auth consent grant ${created.gateway} --project ${root} (or --scope repo to cover every worktree of this repository)${consent.reason ? ` (${consent.reason})` : ''}`);
   }
   return {classify: created.classify, model: created.model};
 }
