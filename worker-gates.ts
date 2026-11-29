@@ -8,6 +8,7 @@ import { routeTools, type ToolRoute } from './tool-routing.ts';
 import type { GitEvidence, EvidenceDelta } from './evidence.ts';
 import { resolveApiKeyFromEnvironment, readOpenRouterAuthFile, openRouterAuthPath, type BillingFetch } from './billing.ts';
 import { resolveJevGateway, validateJevProvider, type JevProvider, type GatewayDeps, type ResolvedJevGateway } from './gateway.ts';
+import { readDataPolicy } from './data-policy.ts';
 import type { ClarifyDeps } from './clarify.ts';
 import type { PiCapabilities } from './pi-isolation.ts';
 import { systemClock, type Clock, type ClockTimer } from './clock.ts';
@@ -555,9 +556,11 @@ export function typesafeUsage(raw:any):any {
  * resolved `pi` gateway uses the Pi registry classifier; `http` uses the
  * direct TypeSafe client. When no key resolves, the Pi path with `DEFAULT_JEV`
  * is kept exactly as today. */
+export type JevClassifierDeps = { gateway?: GatewayDeps; fetch?: typeof fetch; pi?: typeof createPiClassifier };
+
 export async function createJevClassifier(
  provider: JevProvider = 'auto',
- deps: { gateway?: GatewayDeps; fetch?: typeof fetch; pi?: typeof createPiClassifier } = {},
+ deps: JevClassifierDeps = {},
 ): Promise<{ classify: GateClassifier; gateway: 'openrouter'|'typesafe'; model: string }> {
  const gw = resolveJevGateway(provider, deps.gateway);
  if (!gw) {
@@ -571,14 +574,20 @@ export async function createJevClassifier(
  return { classify: createTypesafeClassifier(gw, deps.fetch), gateway: 'typesafe', model: gw.model };
 }
 
-/** Read the project `delivery.config.json` `jev.provider`. A missing or
- * unreadable file is `auto`; a present but invalid value fails loudly (R2). */
+/** All project commands use this factory so Jev routing cannot bypass the
+ * project pin. Explicit providers fail closed in createJevClassifier. */
+export async function createProjectJevClassifier(cwd:string, deps:JevClassifierDeps = {}) {
+ const provider = readProjectJevProvider(cwd);
+ const policy = deps.gateway?.policy === undefined ? readDataPolicy(cwd) : deps.gateway.policy;
+ return createJevClassifier(provider, { ...deps, gateway: { ...deps.gateway, policy } });
+}
+
+/** Read the project's Jev provider. An absent file/setting defaults to auto;
+ * malformed configuration is an error, never permission to switch gateways. */
 export function readProjectJevProvider(cwd:string):JevProvider {
- let raw:any=null;
- try {
-  const path=join(cwd,'delivery.config.json');
-  if (existsSync(path)) raw=JSON.parse(readFileSync(path,'utf8'));
- } catch { raw=null; }
+ const path=join(cwd,'delivery.config.json');
+ if (!existsSync(path)) return 'auto';
+ const raw=JSON.parse(readFileSync(path,'utf8'));
  const value=raw?.jev?.provider;
  return value === undefined ? 'auto' : validateJevProvider(value);
 }

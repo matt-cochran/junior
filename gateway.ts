@@ -24,6 +24,8 @@ export type Gateway = {
   baseUrl: string;
   /** Environment variable consulted first for this gateway's key. */
   keyEnv: string;
+  /** Alternate environment names, in priority order after keyEnv. */
+  keyAliases?: readonly string[];
   /** Entry name under the Pi `auth.json` document consulted second. */
   authKey: string;
   /** Jev model id sent to this gateway. */
@@ -43,6 +45,7 @@ export const GATEWAYS: Record<GatewayKind, Gateway> = {
   typesafe: {
     baseUrl: 'https://api.typesafe.ai',
     keyEnv: 'TYPESAFE_JEV_API_KEY',
+    keyAliases: ['TYPESAFE_API_KEY'],
     authKey: 'typesafe',
     jevModel: 'jev-latest',
     jevTransport: 'http',
@@ -87,8 +90,10 @@ function readAuthEntry(authPath: string, authKey: string, readFile: (path: strin
 export function resolveGatewayKey(kind: GatewayKind, deps: GatewayDeps = {}): string | null {
   const gateway = GATEWAYS[validateGatewayKind(kind)];
   const env = deps.env ?? process.env;
-  const fromEnv = env[gateway.keyEnv];
-  if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
+  for (const name of [gateway.keyEnv, ...(gateway.keyAliases ?? [])]) {
+    const fromEnv = env[name];
+    if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
+  }
   const readFile = deps.readAuthFile ?? ((path: string) => readFileSync(path, 'utf8'));
   const authPath = deps.authPath ?? openRouterAuthPath(env);
   return readAuthEntry(authPath, gateway.authKey, readFile);
@@ -160,6 +165,9 @@ export function companionGatewayEnv(deps: GatewayDeps = {}): Record<string, stri
   const openrouter = resolveGatewayKey('openrouter', deps);
   if (openrouter) out.OPENROUTER_API_KEY = openrouter;
   const typesafe = resolveGatewayKey('typesafe', deps);
-  if (typesafe) out.TYPESAFE_JEV_API_KEY = typesafe;
+  if (typesafe) {
+    out.TYPESAFE_JEV_API_KEY = typesafe;
+    out.TYPESAFE_API_KEY = typesafe;
+  }
   return out;
 }

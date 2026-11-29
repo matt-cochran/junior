@@ -234,7 +234,7 @@ export function finalExternalContext(state:RunState, c:PreflightCtx):any {
   if (!preflight.authorization.granted) {
    const request={ provider:requested.provider, destination:preflight.destination, model:requested.model,
     scope:preflight.scope, reason:preflight.authorization.reason,
-    approve:{ run:'set "externalContextConsent": true in the contract, or pass a provider/project consent token', project:`junior auth consent ${requested.provider} --project ${sourceCwd}` } };
+    approve:{ run:'set "externalContextConsent": true in the contract, or pass a provider/project consent token', project:`junior auth consent grant ${requested.provider} --project ${sourceCwd}`, repo:`junior auth consent grant ${requested.provider} --scope repo --project ${sourceCwd} (covers every worktree of this repository)` } };
    heartbeat.setState('failed',{stopReason:'needs_external_context_consent', error:request.reason});
    emit('finished needs_external_context_consent');
    const out:any={ id:t.id, simulated:mock, status:'needs_external_context_consent', workerExitCode:null,

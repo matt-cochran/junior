@@ -44,7 +44,7 @@ import fs from 'node:fs';
 import {
   CONFIDENCE_THRESHOLD,
   MAX_GATE_QUESTIONS,
-  createPiClassifier,
+  createProjectJevClassifier,
   type GateClassifier,
   type GateQuestion,
 } from './worker.ts';
@@ -494,6 +494,8 @@ export interface AnalyzeOptions {
    * with ClassifierUnavailableError.
    */
   trim?: (cell: { itemId: string; criterionId: string; question: string }, maxChars: number) => string | null;
+  /** Called after each answered batch with the number of cells judged so far. */
+  onProgress?: (cellsDone: number) => void;
 }
 
 /** How many times one oversize cell is trimmed further before the analysis stops. */
@@ -635,6 +637,7 @@ export async function analyze(options: AnalyzeOptions): Promise<AnalysisResult> 
       if (!criterion) continue;
       cells.push(mapCell(planned, criterion, result.answers?.[planned.questionId]));
     }
+    options.onProgress?.(counters.questions);
   };
 
   for (const batch of batches) await judge(batch, 0);
@@ -930,7 +933,7 @@ export async function runAnalyze(argv: string[]): Promise<number> {
   try {
     const raw = JSON.parse(fs.readFileSync(args.inputPath as string, 'utf8')) as AnalysisInput;
     const input: AnalysisInput = args.preset ? { ...raw, preset: args.preset } : raw;
-    const classify = args.dryRun ? undefined : await createPiClassifier();
+    const classify = args.dryRun ? undefined : (await createProjectJevClassifier(process.cwd())).classify;
     const result = await analyze({
       input,
       classify,

@@ -496,7 +496,7 @@ async function resolveJevClassifier(state:RunState, c:PreflightCtx):Promise<void
  const {deps, jevProviderSetting} = state;
  const jev=c.jev;
  try {
-  const resolved = await raceAbort(createJevClassifier(jevProviderSetting, { gateway: deps.gateway, fetch: deps.jevFetch, pi: deps.jevPi }), classifierBudget(state), c.signal, runClock(state));
+  const resolved = await raceAbort(createJevClassifier(jevProviderSetting, { gateway: {...deps.gateway, policy: deps.gateway?.policy === undefined ? readDataPolicy(state.sourceCwd) : deps.gateway.policy}, fetch: deps.jevFetch, pi: deps.jevPi }), classifierBudget(state), c.signal, runClock(state));
   c.classify = resolved.classify;
   jev!.gateway = resolved.gateway;
   jev!.model = { provider: resolved.gateway, id: resolved.model, explicit: false };

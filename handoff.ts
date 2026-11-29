@@ -187,7 +187,7 @@ function consentStopReason(result: any): string | null {
   const consent = result.externalContextConsent;
   const provider = consent?.provider ?? external?.preflight?.provider ?? external?.provider ?? 'provider';
   const project = consentProject(consent?.approve?.project ?? authorization?.approve?.project, result.sourceCwd ?? result.executionCwd ?? result.execution?.cwd);
-  return `consent_required: run "junior auth consent grant ${provider} --project ${project ?? '<cwd>'}" or set externalContextConsent`;
+  return `consent_required: run "junior auth consent grant ${provider} --project ${project ?? '<cwd>'}" (or --scope repo to cover every worktree of this repository) or set externalContextConsent`;
  }
  return null;
 }

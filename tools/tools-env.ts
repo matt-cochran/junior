@@ -132,7 +132,7 @@ export function companionKeyEnv(
   env: NodeJS.ProcessEnv = process.env,
   deps: GatewayDeps = {},
 ): Record<string, string> {
-  const resolved = companionGatewayEnv({ env, ...deps });
+  const resolved = companionGatewayEnv({ ...deps, env: { ...env, ...deps.env, ...hopEnv } });
   const provided = (name: string): boolean =>
     isSet(env[name]) || isSet(deps.env?.[name]) || isSet(hopEnv?.[name]);
   const out: Record<string, string> = {};

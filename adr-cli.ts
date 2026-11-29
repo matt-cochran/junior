@@ -23,14 +23,10 @@ import {
 } from './adr-config.ts';
 import { initAdrs } from './adr-init.ts';
 import {
-  findingsForRule,
-  recordGateDecision,
-  recordRuleDecision,
   renderGateMarkdown,
   runAdrGate,
   type AdrGateFinding,
   type AdrGateResult,
-  type GateDecisionInput,
   type GateProgress,
   type GateSubject,
 } from './adr-gate.ts';
@@ -42,7 +38,7 @@ import {
   type TicketCheckResult,
 } from './adr-tickets.ts';
 import { loadGateAdrs, resolveGateConfig } from './worker-adr-gate.ts';
-import { createJevClassifier } from './worker-gates.ts';
+import { createProjectJevClassifier } from './worker-gates.ts';
 import { ClassifierUnavailableError, analyze } from './matrix-analyze.ts';
 import {
   draftFrontMatter,
@@ -73,23 +69,13 @@ import { readExternalContextConsent } from './auth.ts';
 import { runSync } from './spawn-sync.ts';
 import { boundedDiff, changedFileDiff, changedFileText } from './worker-adr-gate.ts';
 import { buildWholeChangeSubject } from './adr-change.ts';
-import { systemClock, type Clock } from './clock.ts';
-
-export type AdrGit = (args: string[]) => {status: number; stdout: string};
-
-export interface AdrCliDeps {
-  cwd?: string;
-  classify?: GateClassifier;
-  git?: AdrGit;
-  adapter?: TicketAdapter;
-  stdout?: (s: string) => void;
-  stderr?: (s: string) => void;
-  now?: Date;
-  /** Time source when `now` is not given (default: the system clock). */
-  clock?: Clock;
-  /** #291: minimum milliseconds between progress lines on stderr (default 10,000). */
-  progressIntervalMs?: number;
-}
+import { systemClock } from './clock.ts';
+import { runDecide } from './adr-cli-decide.ts';
+import {
+  output, errorOutput, failure, valueAfter, flagSet, currentNow, readingDate, latestPath,
+  type AdrCliDeps,
+} from './adr-cli-common.ts';
+export type { AdrCliDeps, AdrGit } from './adr-cli-common.ts';
 
 export const ADR_CLI_USAGE = [
   'Usage: junior adr <command> [options]',
@@ -108,50 +94,15 @@ export const ADR_CLI_USAGE = [
   '  new|lint|sync delegate to `junior matrix adr`',
 ].join('\n');
 
-function output(deps: AdrCliDeps): (s: string) => void {
-  return deps.stdout ?? ((s) => process.stdout.write(s));
-}
-
-function errorOutput(deps: AdrCliDeps): (s: string) => void {
-  return deps.stderr ?? ((s) => process.stderr.write(s));
-}
-
-function failure(out: (s: string) => void, message: string): number {
-  out(`${message}\n`);
-  return 1;
-}
-
-function valueAfter(argv: string[], flag: string): string | undefined {
-  const index = argv.indexOf(flag);
-  if (index < 0) return undefined;
-  return argv[index + 1];
-}
-
-function flagSet(argv: string[], flag: string): boolean {
-  return argv.includes(flag);
-}
-
-function currentNow(deps: AdrCliDeps): Date {
-  return deps.now ?? (deps.clock ?? systemClock).date();
-}
-
-function readingDate(deps: AdrCliDeps): Date {
-  return deps.now ?? (deps.clock ?? systemClock).date();
-}
-
-function latestPath(root: string): string {
-  return join(root, '.delivery', 'adr-check', 'latest.json');
-}
-
 /** The Jev classifier for a check. A check sends ADR and design/ticket text to
  * the gateway, so it needs the same recorded external-context consent a
  * handoff needs; without it the command stops before any request. */
 async function classifierFor(deps: AdrCliDeps, root: string): Promise<GateClassifier | {consentRequired: string}> {
   if (deps.classify) return deps.classify;
-  const created = await createJevClassifier();
+  const created = await createProjectJevClassifier(root);
   const consent = readExternalContextConsent(root, created.gateway);
   if (!consent.granted) {
-    return {consentRequired: `external-context consent required: an ADR check sends ADR and work text to ${created.gateway}; run junior auth consent grant ${created.gateway} --project ${root}${consent.reason ? ` (${consent.reason})` : ''}`};
+    return {consentRequired: `external-context consent required: an ADR check sends ADR and work text to ${created.gateway}; run junior auth consent grant ${created.gateway} --project ${root} (or --scope repo to cover every worktree of this repository)${consent.reason ? ` (${consent.reason})` : ''}`};
   }
   return created.classify;
 }
@@ -641,174 +592,6 @@ async function runCheck(argv: string[], deps: AdrCliDeps): Promise<number> {
   return reportCheck(argv, deps, root, stage, checked);
 }
 
-async function runDecide(argv: string[], deps: AdrCliDeps): Promise<number> {
-  const root = deps.cwd ?? process.cwd();
-  const out = output(deps);
-  const id = argv.find((arg) => !arg.startsWith('--') && !argv[argv.indexOf(arg) - 1]?.startsWith('--'));
-  const ruleLevel = !id && (flagSet(argv, '--adr') || flagSet(argv, '--rule'));
-  if (!id && !ruleLevel) {
-    return failure(out, 'decide needs a finding id such as F1, or --adr <ADR-id> [--rule <rule-id>] for every finding of an ADR rule');
-  }
-  if (id && flagSet(argv, '--rule')) return failure(out, 'decide takes a finding id or --adr/--rule, not both');
-
-  const override = flagSet(argv, '--override');
-  const amend = flagSet(argv, '--amend');
-  const revise = flagSet(argv, '--revise');
-  const chosen = [override, amend, revise].filter(Boolean).length;
-  if (chosen !== 1) return failure(out, 'decide needs exactly one of --override, --amend or --revise');
-
-  const reason = valueAfter(argv, '--reason');
-  if (override && reason === undefined) return failure(out, 'an override needs --reason');
-
-  if (ruleLevel) return runRuleDecide(argv, deps, {override, amend, reason});
-
-  const amendmentAdr = valueAfter(argv, '--adr');
-  if (amend && !amendmentAdr) return failure(out, 'an amendment needs --adr <ADR-NNNN>');
-
-  let document: any;
-  try {
-    document = JSON.parse(readFileSync(latestPath(root), 'utf8'));
-  } catch {
-    return failure(out, `no ADR check found at ${latestPath(root)}`);
-  }
-
-  const finding = (document.findings ?? []).find((entry: any) => entry?.id === id) as AdrGateFinding | undefined;
-  if (!finding) return failure(out, `unknown finding ${id}`);
-
-  let by = 'unknown';
-  if (deps.git) {
-    const result = deps.git(['config', 'user.name']);
-    const name = result.stdout.trim();
-    if (result.status === 0 && name !== '') by = name;
-  }
-  by = valueAfter(argv, '--by') ?? by;
-
-  const expires = valueAfter(argv, '--expires');
-  const input: GateDecisionInput = {
-    by,
-    decision: override ? 'override' : amend ? 'amend' : 'revise',
-    rationale: reason ?? '',
-    stage: finding.stage,
-    ...(finding.deliverable !== undefined ? {deliverable: finding.deliverable} : {}),
-    ...(amendmentAdr !== undefined ? {amendmentAdr} : {}),
-    ...(flagSet(argv, '--standing') ? {standing: true} : {}),
-    ...(expires !== undefined ? {expires} : {}),
-  };
-  const decision = recordGateDecision(root, finding, input);
-  out(`${decision.id}\n`);
-  return 0;
-}
-
-const DECISION_STAGES = new Set<string>(['design', 'implementation', 'ticket']);
-
-/** A flag's value; null when the flag is present without one. */
-function flagValue(argv: string[], flag: string): string | undefined | null {
-  if (!flagSet(argv, flag)) return undefined;
-  const value = valueAfter(argv, flag);
-  return value === undefined || value.startsWith('--') ? null : value;
-}
-
-function decidedBy(argv: string[], deps: AdrCliDeps): string {
-  let by = 'unknown';
-  if (deps.git) {
-    const result = deps.git(['config', 'user.name']);
-    const name = result.stdout.trim();
-    if (result.status === 0 && name !== '') by = name;
-  }
-  return valueAfter(argv, '--by') ?? by;
-}
-
-/**
- * #291: `decide --adr <ADR-id> [--rule <rule-id>]` records one decision for
- * every finding of that ADR rule (or of every rule of the ADR) as a single
- * ledger entry whose target is '*', so it also covers targets later checks
- * flag. Here --adr names the ADR being decided, so an amendment names its
- * proposed ADR with --amendment. Like every decision, only a human records it.
- */
-function runRuleDecide(
-  argv: string[],
-  deps: AdrCliDeps,
-  kind: {override: boolean; amend: boolean; reason: string | undefined},
-): number {
-  const root = deps.cwd ?? process.cwd();
-  const out = output(deps);
-
-  const adrId = flagValue(argv, '--adr');
-  if (!adrId) return failure(out, 'a rule-level decision needs --adr <ADR-id>');
-  const ruleId = flagValue(argv, '--rule');
-  if (ruleId === null) return failure(out, '--rule needs a rule id such as R1');
-  const amendmentAdr = flagValue(argv, '--amendment');
-  if (amendmentAdr === null || (kind.amend && amendmentAdr === undefined)) {
-    return failure(out, 'a rule-level amendment needs --amendment <ADR-NNNN> (--adr names the ADR being decided)');
-  }
-
-  const config = resolveGateConfig(root)?.config ?? readAdrConfig(root) ?? proposeAdrConfig(root);
-  if (!config) return failure(out, 'no ADR directory found');
-  let adrs: Adr[];
-  try {
-    adrs = loadGateAdrs(root, config);
-  } catch (error) {
-    return failure(out, `cannot read ADRs: ${(error as Error).message}`);
-  }
-  const adr = adrs.find((entry) => entry.id === adrId);
-  if (!adr) return failure(out, `unknown ADR ${adrId}`);
-  if (ruleId !== undefined && !adr.rules.some((rule) => rule.id === ruleId)) {
-    return failure(out, `unknown rule ${ruleId} in ${adrId}`);
-  }
-  let adrHash = '';
-  try {
-    if (adr.path) adrHash = adrContentHash(readFileSync(adr.path, 'utf8'));
-  } catch {
-    adrHash = '';
-  }
-
-  let document: any;
-  try {
-    document = JSON.parse(readFileSync(latestPath(root), 'utf8'));
-  } catch {
-    document = undefined;
-  }
-  const findings: AdrGateFinding[] = Array.isArray(document?.findings) ? document.findings : [];
-  const scope = {adrId, ...(ruleId !== undefined ? {ruleId} : {})};
-  const covered = findingsForRule(findings, scope);
-  const label = ruleId === undefined ? `${adrId} (every rule)` : `${adrId}/${ruleId}`;
-  const standing = flagSet(argv, '--standing');
-  if (covered.length === 0 && !standing) {
-    return failure(
-      out,
-      `no finding of the last ADR check matches ${label}; add --standing --expires <date|until-adr-change> to decide for future findings`,
-    );
-  }
-
-  const stage = valueAfter(argv, '--stage') ?? covered[0]?.stage ?? document?.stage;
-  if (typeof stage !== 'string' || !DECISION_STAGES.has(stage)) {
-    return failure(out, 'a rule-level decision needs --stage design|implementation|ticket when no ADR check names one');
-  }
-  const deliverable = covered[0]?.deliverable ?? findings[0]?.deliverable;
-
-  const expires = valueAfter(argv, '--expires');
-  const input: GateDecisionInput = {
-    by: decidedBy(argv, deps),
-    decision: kind.override ? 'override' : kind.amend ? 'amend' : 'revise',
-    rationale: kind.reason ?? '',
-    stage: stage as GateDecisionInput['stage'],
-    ...(deliverable !== undefined ? {deliverable} : {}),
-    ...(amendmentAdr !== undefined ? {amendmentAdr} : {}),
-    ...(standing ? {standing: true} : {}),
-    ...(expires !== undefined ? {expires} : {}),
-  };
-  let decision: ReturnType<typeof recordRuleDecision>;
-  try {
-    decision = recordRuleDecision(root, {...scope, adrHash, covered}, input);
-  } catch (error) {
-    return failure(out, (error as Error).message);
-  }
-  const plural = covered.length === 1 ? '' : 's';
-  out(`${decision.id}\n`);
-  out(`${label}: covers ${covered.length} finding${plural} of the last ADR check and later findings on any target${standing ? ' until it lapses' : ''}\n`);
-  return 0;
-}
-
 function plannedInitFiles(root: string, dir: string, withRecordDecision: boolean): string[] {
   const absolute = join(root, dir);
   const files: string[] = [];
@@ -1062,10 +845,10 @@ async function scopeClassifier(
   out: (s: string) => void,
 ): Promise<{classify: GateClassifier; model: string} | number> {
   if (deps.classify) return {classify: deps.classify, model: 'injected'};
-  const created = await createJevClassifier();
+  const created = await createProjectJevClassifier(root);
   const consent = readExternalContextConsent(root, created.gateway);
   if (!consent.granted) {
-    return failure(out, `external-context consent required: an ADR check sends ADR and work text to ${created.gateway}; run junior auth consent grant ${created.gateway} --project ${root}${consent.reason ? ` (${consent.reason})` : ''}`);
+    return failure(out, `external-context consent required: an ADR check sends ADR and work text to ${created.gateway}; run junior auth consent grant ${created.gateway} --project ${root} (or --scope repo to cover every worktree of this repository)${consent.reason ? ` (${consent.reason})` : ''}`);
   }
   return {classify: created.classify, model: created.model};
 }

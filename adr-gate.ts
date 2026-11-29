@@ -112,7 +112,7 @@ export interface RunAdrGateOptions {
   exclude?: readonly string[];
   /** #291: false judges every planned pair even above `adr.prefilterCells`. */
   prefilter?: boolean;
-  /** #291: called once with the plan, then after each rule is judged. */
+  /** #291: called once with the plan, then after each classifier batch is judged. */
   progress?: (event: GateProgress) => void;
 }
 
@@ -369,7 +369,7 @@ function trimmedQuestion(adr: Adr, subject: GateSubject, maxChars: number, build
 }
 
 /** Check one rule against its subjects; returns the number of cells judged. */
-async function checkRule(run: GateRun, adr: Adr, rule: GateRule, subjects: GateSubject[], adrHash: string): Promise<number> {
+async function checkRule(run: GateRun, adr: Adr, rule: GateRule, subjects: GateSubject[], adrHash: string, progress?: (checked: number) => void): Promise<number> {
   const {opts} = run;
   const criteria: AnalysisCriterion[] = subjects.map((subject) => ({
     id: subject.target,
@@ -386,6 +386,9 @@ async function checkRule(run: GateRun, adr: Adr, rule: GateRule, subjects: GateS
   const result = await analyze({
     input,
     classify: opts.classify,
+    // Progress counts only answered batches, so a refused-and-split batch is
+    // not counted twice and the classifier keeps its maxInputTokens.
+    ...(progress ? {onProgress: progress} : {}),
     deps: opts.deps,
     // A subject too large for the input limit on its own is judged on its
     // relevant excerpt; the finding records that it was trimmed.
@@ -544,8 +547,9 @@ export async function runAdrGate(opts: RunAdrGateOptions): Promise<AdrGateResult
   for (const [index, {adr, subjects}] of work.entries()) {
     const adrHash = adrTextHash(adr);
     for (const rule of adr.rules) {
-      checked += await checkRule(run, adr, rule, subjects, adrHash);
-      opts.progress?.({phase: 'judge', adrIndex: index + 1, adrs: work.length, adrId: adr.id, cellsDone: checked, cells});
+      checked += await checkRule(run, adr, rule, subjects, adrHash, opts.progress ? (completed) => {
+        opts.progress?.({phase: 'judge', adrIndex: index + 1, adrs: work.length, adrId: adr.id, cellsDone: checked + completed, cells});
+      } : undefined);
     }
   }
 

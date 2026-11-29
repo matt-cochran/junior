@@ -747,3 +747,22 @@ test('a gate whose classifier refuses every request as too large stops with Clas
     ClassifierUnavailableError,
   );
 });
+
+test('a large rule reports completed cells before its next classifier batch begins', async (t) => {
+  const {root, adrs, config} = seed(t);
+  const events: Array<{phase: string; cellsDone?: number}> = [];
+  const base = fakeClassifier().classify;
+  let calls = 0;
+  let progressBeforeSecondBatch: number | undefined;
+  const classify: GateClassifier = async (context, options) => {
+    calls += 1;
+    if (calls === 2) progressBeforeSecondBatch = events.at(-1)?.cellsDone;
+    return base(context, options);
+  };
+  const result = await run(root, config, classify, {
+    adrs,
+    subjects: fileRows(45),
+    progress: (event) => events.push(event),
+  });
+  assert.ok(progressBeforeSecondBatch !== undefined && progressBeforeSecondBatch > 0 && progressBeforeSecondBatch < result.checked);
+});

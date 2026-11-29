@@ -460,3 +460,10 @@ test('a cell that stays too large stops the analysis loudly instead of scoring i
     (error: unknown) => error instanceof ClassifierUnavailableError && /max_tokens_exceeded.*still too large on its own/.test(error.message),
   );
 });
+
+test('progress counts only answered batches when a refused batch is split', async () => {
+  const { classify } = refusesAbove(2);
+  const reported: number[] = [];
+  await analyze({ input: WIDE, classify, onProgress: (done) => reported.push(done) });
+  assert.deepEqual(reported, [2, 3, 5, 6]);
+});

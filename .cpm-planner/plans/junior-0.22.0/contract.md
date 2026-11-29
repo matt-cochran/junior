@@ -1,0 +1,9 @@
+# Junior 0.22.0 integration contract
+
+Base: dev edefdfd; PR #299 merged locally, preserving its ancestry. Target: integration/0.22.0.
+
+Parallel lanes use isolated worktrees. #300 implements consistent Jev provider resolution, fail-closed Typesafe pinning and key aliases; #291 verifies merged ADR scaling/rule decisions and fixes proven gaps; #295 verifies merged structural decompositions and fixes proven gaps; #289 verifies approval-store protections with PR #299 repository scope. Existing merged fixes are verified rather than recreated. Each lane runs only focused checks. Shared classifier changes in adr-cli.ts belong to the Jev lane; ADR changes coordinate with it. Root owns approval guards, package version/lock, changelog and release evidence. No paid calls or human approval records are created.
+
+Fan-in: merge all lane commits locally, prepare 0.22.0 metadata, then run one full build/regression gate and installed package smoke. No lane pushes or PRs. Publish only the completed integration candidate for one PR CI wave. No release tag or npm publication before the candidate passes checks and the release is authorized.
+
+Acceptance: #300 all production Jev entry points honor project provider; explicit Typesafe never invokes Pi/OpenRouter, both credential aliases resolve and propagate; doctor reports resolution. #289 write/edit/bash protections cover source/execution and repository stores, reads remain allowed and sanctioned human gates refuse agents. #291 progress, generated/vendor exclusions, relevance scope, compact findings and ADR/rule decisions retain deterministic coverage. #295 six named functions satisfy structural thresholds without behavioral changes. PR #299 preserves worktree sharing, clone/copy containment, precedence, policy widening checks and human-only repo grants.

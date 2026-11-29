@@ -13,9 +13,10 @@
 // back to the built-ins.
 // ---------------------------------------------------------------------------
 
-import { existsSync as nodeExistsSync, readFileSync as nodeReadFileSync } from 'node:fs';
+import { existsSync as nodeExistsSync, readFileSync as nodeReadFileSync, realpathSync as nodeRealpathSync, statSync as nodeStatSync } from 'node:fs';
 import { join } from 'node:path';
 import { classifyModel, type ModelVerdict } from './model-policy.ts';
+import { readRepoModelApprovals } from './repo-scope.ts';
 
 export type RoutingMode = 'off'|'shadow'|'auto';
 
@@ -57,6 +58,12 @@ export type ModelConfig = {
   /** Human-approved model keys: profile ids or model ids. Empty by default;
    * the project pin itself never needs an entry. */
   approved:string[];
+  /** Human-approved model keys for every worktree of this git repository,
+   * recorded in `<git common dir>/junior/model-approvals.json`. A project
+   * approval (`approved`) takes precedence; this list is consulted after it. */
+  repoApproved:string[];
+  /** The repository approval store, or null outside a git repository. */
+  repoApprovalPath:string|null;
   /** What to do with an unapproved non-default model: ask for consent or fall
    * back to the default model. */
   unapproved:'ask'|'default';
@@ -104,15 +111,21 @@ export const BUILTIN_ROSTER:readonly RosterProfile[] = [
   },
 ];
 
-/** Minimal fs seam so configuration loading can be exercised without disk. */
+/** Minimal fs seam so configuration loading can be exercised without disk.
+ * `isDirectory` and `realpathSync` are optional and only used to resolve the
+ * git common directory for repository-scoped approvals. */
 export interface RosterFs {
   existsSync(p:string):boolean;
   readFileSync(p:string,e:'utf8'):string;
+  isDirectory?(p:string):boolean;
+  realpathSync?(p:string):string;
 }
 
 const DEFAULT_FS:RosterFs = {
   existsSync:(p)=>nodeExistsSync(p),
   readFileSync:(p,e)=>nodeReadFileSync(p,e),
+  isDirectory:(p)=>{ try { return nodeStatSync(p).isDirectory(); } catch { return false; } },
+  realpathSync:(p)=>nodeRealpathSync(p),
 };
 
 function nonEmpty(value:unknown):string|null {
@@ -211,6 +224,7 @@ function applyOverride(candidates:RosterProfile[], entry:Record<string,unknown>,
  * falling back to the built-in roster when the file is missing or malformed.
  */
 export function loadModelConfig(cwd:string, fs:RosterFs = DEFAULT_FS):ModelConfig {
+  const repo = readRepoModelApprovals(cwd, fs);
   const path=join(cwd,'delivery.config.json');
   let raw:Record<string,unknown>|null=null;
   try {
@@ -266,6 +280,8 @@ export function loadModelConfig(cwd:string, fs:RosterFs = DEFAULT_FS):ModelConfi
     autoUpgrade:models?.autoUpgrade===true,
     defaultProfile,
     approved:readApproved(models?.approved),
+    repoApproved:repo.approved,
+    repoApprovalPath:repo.path,
     unapproved:readUnapproved(models?.unapproved),
     priceTolerance:readPriceTolerance(models?.priceTolerance),
     roster,
