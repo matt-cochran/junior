@@ -98,8 +98,9 @@ function fakeGateClassifier(
   confidence = 0.95,
 ): { classify: GateClassifier; calls: Array<Record<string, unknown>> } {
   const calls: Array<Record<string, unknown>> = [];
-  const classify: GateClassifier = async ({ state }) => {
-    calls.push(state);
+  const classify: GateClassifier = async ({ state, questions }) => {
+    // The subject text travels in each cell's question, not in state.
+    calls.push({ ...state, questions });
     const items = Array.isArray(state.items) ? (state.items as Array<{ id: string }>) : [];
     const criteria = Array.isArray(state.criteria) ? (state.criteria as Array<{ id: string }>) : [];
     const answers: Record<string, unknown> = {};

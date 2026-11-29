@@ -153,3 +153,81 @@ export function lexicallyRelevant(adr: Adr, subject: GateSubject): boolean {
   for (const word of subjectWords) if (adrWords.has(word)) return true;
   return false;
 }
+
+/** Lines kept on each side of a relevant line in a plain-text excerpt. */
+const EXCERPT_CONTEXT_LINES = 2;
+
+/** Literal path prefixes of an ADR's applies_to globs, e.g. `services/api/` from `services/api/**`. */
+function appliesToPrefixes(adr: Adr): string[] {
+  return adr.appliesTo
+    .map((glob) => glob.split(/[*?[{]/u)[0] ?? '')
+    .map((prefix) => prefix.replace(/^\.\//u, ''))
+    .filter((prefix) => prefix.length >= 3);
+}
+
+/** Keep whole blocks in order until `maxChars`, then say how many were left out. */
+function boundBlocks(header: string, blocks: readonly string[], maxChars: number, noun: string): string {
+  let body = header;
+  let kept = 0;
+  for (const block of blocks) {
+    const marker = `\n[excerpt: ${blocks.length - kept - 1} more ${noun} left out]`;
+    if (body.length + block.length + marker.length > maxChars) break;
+    body += block;
+    kept += 1;
+  }
+  if (kept === blocks.length) return body;
+  const marker = `\n[excerpt: ${blocks.length - kept} more ${noun} left out]`;
+  if (kept === 0) return `${(header + (blocks[0] ?? '')).slice(0, Math.max(0, maxChars - marker.length))}${marker}`;
+  return `${body}${marker}`;
+}
+
+/**
+ * The part of a subject an ADR can judge, in at most `maxChars` characters, for
+ * a subject too large for the classifier's input limit. A unified diff keeps
+ * its file headers, hunk headers and added/removed lines (unchanged context
+ * lines are dropped first, since the gate judges only changed lines), then
+ * whole hunks in order. Other text keeps the lines that name an applies_to
+ * path or share a significant word with the ADR, with two lines of context;
+ * with no such line it keeps the head. Every cut is marked in the text.
+ */
+export function relevantExcerpt(adr: Adr, text: string, maxChars: number, kind?: 'diff' | 'file'): string {
+  if (text.length <= maxChars) return text;
+  const lines = text.split('\n');
+  if (kind === 'diff' || /^(diff --git |--- |@@ )/mu.test(text)) {
+    const changed = lines.filter((line) => !line.startsWith(' ') && line !== '');
+    const dropped = lines.length - changed.length;
+    const note = dropped > 0 ? `[excerpt: ${dropped} unchanged context lines dropped]\n` : '';
+    const joined = changed.join('\n');
+    if (note.length + joined.length <= maxChars) return `${note}${joined}`;
+    const firstHunk = changed.findIndex((line) => line.startsWith('@@'));
+    const header = note + (firstHunk > 0 ? `${changed.slice(0, firstHunk).join('\n')}\n` : '');
+    const hunks: string[] = [];
+    for (const line of firstHunk >= 0 ? changed.slice(firstHunk) : changed) {
+      if (line.startsWith('@@') || hunks.length === 0) hunks.push(`${line}\n`);
+      else hunks[hunks.length - 1] += `${line}\n`;
+    }
+    return boundBlocks(header, hunks, maxChars, 'hunks');
+  }
+
+  const words = adrTopicWords(adr);
+  const prefixes = appliesToPrefixes(adr);
+  const keep = new Set<number>();
+  lines.forEach((line, index) => {
+    const named = prefixes.some((prefix) => line.includes(prefix));
+    const onTopic = !named && [...topicWords(line)].some((word) => words.has(word));
+    if (!named && !onTopic) return;
+    for (let at = Math.max(0, index - EXCERPT_CONTEXT_LINES); at <= Math.min(lines.length - 1, index + EXCERPT_CONTEXT_LINES); at += 1) keep.add(at);
+  });
+  if (keep.size === 0) {
+    const marker = `\n[excerpt: first part kept; no line names this ADR's paths or topic; ${text.length} characters in full]`;
+    return `${text.slice(0, Math.max(0, maxChars - marker.length))}${marker}`;
+  }
+  const blocks: string[] = [];
+  let previous = -2;
+  for (const index of [...keep].sort((a, b) => a - b)) {
+    if (index !== previous + 1) blocks.push(`[from line ${index + 1}]\n`);
+    blocks[blocks.length - 1] += `${lines[index]}\n`;
+    previous = index;
+  }
+  return boundBlocks(`[excerpt: lines relevant to ${adr.id} out of ${lines.length}]\n`, blocks, maxChars, 'relevant passages');
+}

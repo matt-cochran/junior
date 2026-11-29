@@ -16,8 +16,11 @@ import { join } from 'node:path';
 import { initHop } from './tools/tools.ts';
 import { MAX_GATE_QUESTIONS, type GateClassifier, type GateQuestion } from './worker.ts';
 import {
+  ClassifierUnavailableError,
   analyze,
   cellQuestionId,
+  batchChars,
+  planBatches,
   renderMarkdown,
   resolveInput,
   type AnalysisInput,
@@ -371,4 +374,96 @@ test('junior matrix analyze --dry-run prints the planned question count', () => 
   writeFileSync(input, JSON.stringify(INPUT));
   const cli = spawnSync(NODE, [JUNIOR, 'matrix', 'analyze', '--input', input, '--dry-run'], { encoding: 'utf8' });
   assert.equal(JSON.parse(cli.stdout).plan.questionCount, 6);
+});
+
+test('a classifier call that stopped with an error raises instead of scoring unknown cells', async () => {
+  const classify: GateClassifier = async () => ({
+    provider: 'openrouter',
+    model: 'typesafe/jev-1.13',
+    answers: {},
+    stopReason: 'error',
+    errorMessage: 'System One API error (403): permitted hostnames only',
+  });
+  await assert.rejects(analyze({ input: INPUT, classify }), /classifier unavailable \(openrouter typesafe\/jev-1\.13\): System One API error \(403\)/);
+});
+
+test('a classifier result without an answers object raises', async () => {
+  const classify: GateClassifier = async () => ({ stopReason: 'stop' });
+  await assert.rejects(analyze({ input: INPUT, classify }), /classifier returned no answers/);
+});
+
+const TOO_LARGE = 'TypeSafe Jev HTTP 400: {"detail":{"error_type":"max_tokens_exceeded"}}';
+
+/** A classifier that refuses any call with more than `maxQuestions` questions as too large. */
+function refusesAbove(maxQuestions: number) {
+  const sizes: number[] = [];
+  const classify: GateClassifier = async ({ questions }) => {
+    const ids = Object.keys(questions);
+    sizes.push(ids.length);
+    if (ids.length > maxQuestions) return { provider: 'typesafe', model: 'jev-latest', stopReason: 'error', errorMessage: TOO_LARGE };
+    return { answers: Object.fromEntries(ids.map((id) => [id, { type: 'choice', choice: 'full', confidence: 0.9 }])) };
+  };
+  return { classify, sizes };
+}
+
+const WIDE: AnalysisInput = {
+  items: [{ id: 'x' }],
+  criteria: Array.from({ length: 6 }, (_, index) => ({
+    id: `k${index}`,
+    question: `Does k${index} hold? ${'detail '.repeat(150)}`,
+    weight: 1,
+    scale: [
+      { id: 'none', label: 'None', score: 0 },
+      { id: 'full', label: 'Full', score: 3 },
+    ],
+  })),
+};
+
+test('a batch refused as too large is split and every cell is still scored', async () => {
+  const { classify, sizes } = refusesAbove(2);
+  const result = await analyze({ input: WIDE, classify });
+  assert.deepEqual([result.cells.filter((cell) => cell.known).length, sizes], [6, [6, 3, 2, 1, 3, 2, 1]]);
+});
+
+test('batches are planned under the input limit, not only the question cap', () => {
+  const resolved = resolveInput(WIDE);
+  // ~1,400 serialized characters per cell: a 3,500-character budget fits two cells per request.
+  const batches = planBatches(resolved, MAX_GATE_QUESTIONS, 3500);
+  assert.deepEqual([batches.map((batch) => batch.length), batches.every((batch) => batchChars(resolved, batch) <= 3500)], [[2, 2, 2], true]);
+});
+
+test('a batch only carries its own criteria in state', async () => {
+  const seen: unknown[] = [];
+  const classify: GateClassifier = async ({ state, questions }) => {
+    seen.push((state.criteria as Array<{ id: string }>).map((criterion) => criterion.id));
+    return { answers: Object.fromEntries(Object.keys(questions).map((id) => [id, { type: 'choice', choice: 'full', confidence: 0.9 }])) };
+  };
+  await analyze({ input: WIDE, classify, maxQuestions: 3 });
+  assert.deepEqual(seen, [['k0', 'k1', 'k2'], ['k3', 'k4', 'k5']]);
+});
+
+test('a single cell refused as too large is trimmed through the trim hook and marked', async () => {
+  const classify: GateClassifier = async ({ questions }) => {
+    const [id, question] = Object.entries(questions)[0]!;
+    if (question.instructions.length > 400) return { stopReason: 'error', errorMessage: TOO_LARGE };
+    return { answers: { [id]: { type: 'choice', choice: 'full', confidence: 0.9 } } };
+  };
+  const input: AnalysisInput = { items: [{ id: 'x' }], criteria: [WIDE.criteria![0]!] };
+  const result = await analyze({ input, classify, trim: (_cell, maxChars) => 'Does k0 hold? short'.slice(0, maxChars) });
+  assert.deepEqual([result.cells[0]?.known, result.cells[0]?.trimmed], [true, true]);
+});
+
+test('a cell that stays too large stops the analysis loudly instead of scoring it uncertain', async () => {
+  const classify: GateClassifier = async () => ({ provider: 'typesafe', model: 'jev-latest', stopReason: 'error', errorMessage: TOO_LARGE });
+  await assert.rejects(
+    analyze({ input: WIDE, classify, trim: () => null }),
+    (error: unknown) => error instanceof ClassifierUnavailableError && /max_tokens_exceeded.*still too large on its own/.test(error.message),
+  );
+});
+
+test('progress counts only answered batches when a refused batch is split', async () => {
+  const { classify } = refusesAbove(2);
+  const reported: number[] = [];
+  await analyze({ input: WIDE, classify, onProgress: (done) => reported.push(done) });
+  assert.deepEqual(reported, [2, 3, 5, 6]);
 });

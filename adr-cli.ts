@@ -39,7 +39,7 @@ import {
 } from './adr-tickets.ts';
 import { loadGateAdrs, resolveGateConfig } from './worker-adr-gate.ts';
 import { createProjectJevClassifier } from './worker-gates.ts';
-import { analyze } from './matrix-analyze.ts';
+import { ClassifierUnavailableError, analyze } from './matrix-analyze.ts';
 import {
   draftFrontMatter,
   hasJuniorFrontMatter,
@@ -482,6 +482,7 @@ function slimFinding(finding: {id: string} & AdrGateFinding): Record<string, unk
     adrHash: finding.adrHash,
     stage: finding.stage,
     ...(finding.deliverable !== undefined ? {deliverable: finding.deliverable} : {}),
+    ...(finding.trimmed ? {trimmed: true} : {}),
     cleared: finding.cleared,
   };
 }
@@ -574,9 +575,19 @@ async function runCheck(argv: string[], deps: AdrCliDeps): Promise<number> {
   if ('consentRequired' in classifier) return failure(out, classifier.consentRequired);
   const classify = classifier;
 
-  const checked = stage === 'ticket'
-    ? await checkTicketStage(argv, deps, root, ready, classify)
-    : await checkGateStage(argv, deps, root, stage, ready, classify);
+  let checked: Awaited<ReturnType<typeof checkTicketStage>> | Awaited<ReturnType<typeof checkGateStage>>;
+  try {
+    checked = stage === 'ticket'
+      ? await checkTicketStage(argv, deps, root, ready, classify)
+      : await checkGateStage(argv, deps, root, stage, ready, classify);
+  } catch (error) {
+    // A refused or failed Jev call judged nothing. Stop without writing
+    // latest.json, rather than recording every cell as an uncertain finding.
+    if (error instanceof ClassifierUnavailableError) {
+      return failure(errorOutput(deps), `ADR check stopped: ${error.message}. No cells were judged and latest.json was not updated; fix the Jev route and rerun.`);
+    }
+    throw error;
+  }
   if (typeof checked === 'number') return checked;
   return reportCheck(argv, deps, root, stage, checked);
 }

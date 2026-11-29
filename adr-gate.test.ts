@@ -13,6 +13,7 @@ import { loadAdrs, type Adr } from './adr.ts';
 import type { AdrConfig } from './adr-config.ts';
 import { adrContentHash, appendDecision, readLedger, type AdrDecisionInput } from './adr-ledger.ts';
 import type { GateClassifier, GateQuestion } from './worker.ts';
+import { ClassifierUnavailableError } from './matrix-analyze.ts';
 import {
   confirmCarried,
   findingsForRule,
@@ -700,6 +701,51 @@ test('the gate reports its plan and then each judged rule to progress', async (t
     {phase: 'plan', adrs: 1, subjects: 3, cells: 3, excluded: 0, prefiltered: 0},
     {phase: 'judge', adrIndex: 1, adrs: 1, adrId: 'ADR-0001', cellsDone: 3, cells: 3},
   ]);
+});
+
+/** A unified diff of `src/big.ts` far larger than the input limit, with one marked change. */
+function bigDiff(): string {
+  const context = Array.from({ length: 6000 }, (_, index) => ` const unchanged${index} = ${index}; // padding line`);
+  return ['diff --git a/src/big.ts b/src/big.ts', '--- a/src/big.ts', '+++ b/src/big.ts', '@@ -1,6001 +1,6001 @@', ...context, '-const old = 1;', '+const relevantChangeMarker = 2;'].join('\n');
+}
+
+/** A classifier that refuses requests over `limit` serialized characters as too large, else contradicts. */
+function sizeLimited(limit: number) {
+  const sent: string[] = [];
+  const classify: GateClassifier = async ({ state, questions }) => {
+    const body = JSON.stringify({ state, questions });
+    sent.push(body);
+    if (body.length > limit) return { provider: 'typesafe', model: 'jev-latest', stopReason: 'error', errorMessage: 'TypeSafe Jev HTTP 400: {"detail":{"error_type":"max_tokens_exceeded"}}' };
+    return { answers: Object.fromEntries(Object.keys(questions).map((id) => [id, { type: 'choice', choice: 'contradicts', confidence: 0.95 }])) };
+  };
+  return { classify, sent };
+}
+
+test('a single subject larger than the input limit is judged on its changed lines and the finding is marked trimmed', async (t) => {
+  const { root, adrs, config } = seed(t);
+  const { classify, sent } = sizeLimited(60_000);
+  const result = await run(root, config, classify, {
+    stage: 'implementation',
+    adrs: adrs.filter((adr) => adr.id === 'ADR-0001'),
+    subjects: [{ target: 'src/big.ts', files: ['src/big.ts'], text: bigDiff(), kind: 'diff' }],
+  });
+  assert.deepEqual(
+    [result.findings.map((finding) => [finding.target, finding.verdict, finding.trimmed]), /relevantChangeMarker/.test(sent.at(-1) ?? ''), (sent.at(-1) ?? '').includes('unchanged17 ')],
+    [[['src/big.ts', 'contradicts', true]], true, false],
+  );
+});
+
+test('a gate whose classifier refuses every request as too large stops with ClassifierUnavailableError', async (t) => {
+  const { root, adrs, config } = seed(t);
+  const { classify } = sizeLimited(0);
+  await assert.rejects(
+    run(root, config, classify, {
+      stage: 'implementation',
+      adrs: adrs.filter((adr) => adr.id === 'ADR-0001'),
+      subjects: [{ target: 'src/big.ts', files: ['src/big.ts'], text: bigDiff(), kind: 'diff' }],
+    }),
+    ClassifierUnavailableError,
+  );
 });
 
 test('a large rule reports completed cells before its next classifier batch begins', async (t) => {

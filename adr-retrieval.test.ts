@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { loadAdrs, type Adr } from './adr.ts';
 import type { AdrConfig } from './adr-config.ts';
 import type { GateClassifier } from './worker.ts';
-import { lexicallyRelevant, mustJudge } from './adr-retrieval.ts';
+import { lexicallyRelevant, mustJudge, relevantExcerpt } from './adr-retrieval.ts';
 import { runAdrGate, type GateSubject } from './adr-gate.ts';
 
 const NOW = new Date('2026-06-01T12:00:00.000Z');
@@ -257,4 +257,19 @@ test('lexicallyRelevant keeps a diff that shares an identifier word with the ADR
 test('lexicallyRelevant drops a diff that shares no significant word with the ADR', () => {
   const record = adr({title: 'Structured logging', decision: 'Use structured logging.', rules: [{id: 'R1', text: 'Log through ILogger.'}]});
   assert.equal(lexicallyRelevant(record, {target: 'src/math.ts', files: ['src/math.ts'], text: '+ export const sum = (a, b) => a + b;'}), false);
+});
+
+// --- relevantExcerpt ----------------------------------------------------------
+
+test('relevantExcerpt keeps a design paragraph naming an applies_to path and drops unrelated filler', () => {
+  const filler = Array.from({ length: 400 }, (_, index) => `Filler sentence number ${index} about lunch.`);
+  const text = [...filler.slice(0, 200), 'We move src/registry.ts behind a port.', ...filler.slice(200)].join('\n');
+  const excerpt = relevantExcerpt(adr(), text, 2000);
+  assert.deepEqual([excerpt.includes('src/registry.ts behind a port'), excerpt.includes('number 5 about'), excerpt.length <= 2000], [true, false, true]);
+});
+
+test('relevantExcerpt keeps the changed lines of a diff and drops unchanged context first', () => {
+  const diff = ['--- a/src/x.ts', '+++ b/src/x.ts', '@@ -1,900 +1,900 @@', ...Array.from({ length: 900 }, (_, index) => ` context ${index}`), '+const added = true;'].join('\n');
+  const excerpt = relevantExcerpt(adr(), diff, 500, 'diff');
+  assert.deepEqual([excerpt.includes('+const added = true;'), excerpt.includes(' context 3'), excerpt.length <= 500], [true, false, true]);
 });
