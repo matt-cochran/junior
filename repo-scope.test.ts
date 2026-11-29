@@ -89,6 +89,21 @@ test('gitCommonDir outside a repository is null', () => {
   assert.equal(gitCommonDir(tmp()), null);
 });
 
+test('an empty .git directory cannot become a repository approval store', () => {
+  const dir = tmp();
+  mkdirSync(join(dir, '.git'));
+  assert.equal(gitCommonDir(dir), null);
+  assert.deepEqual(repoApprovalStoreFiles(dir), []);
+  assert.throws(() => updateRepoModelApproval(dir, 'general', 'approve'), /repo scope needs a git repository/);
+});
+
+test('a partial .git directory with only HEAD cannot become an approval store', () => {
+  const dir = tmp();
+  mkdirSync(join(dir, '.git'));
+  writeFileSync(join(dir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  assert.equal(gitCommonDir(dir), null);
+});
+
 test('a linked worktree shares the main checkout common dir', () => {
   const main = repo();
   assert.equal(gitCommonDir(worktree(main)), gitCommonDir(main));

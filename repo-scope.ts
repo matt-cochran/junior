@@ -90,7 +90,10 @@ function commonDirFor(dir: string, entry: string, fs: RepoScopeFs): string | nul
   // A symlinked `.git` (directory or file) could borrow another repository's
   // common dir; git never creates one, so it resolves to no repository.
   if (realpath(fs, entry) !== entry) return null;
-  if (isDirectory(fs, entry)) return entry;
+  // An empty or partial .git directory is not a repository. In particular,
+  // never create human approval stores beneath a stray ancestor directory.
+  if (isDirectory(fs, entry)) return fs.existsSync(join(entry, 'HEAD'))
+    && fs.existsSync(join(entry, 'objects')) && isDirectory(fs, join(entry, 'objects')) ? entry : null;
   let text: string;
   try { text = fs.readFileSync(entry, 'utf8'); } catch { return null; }
   const match = /^gitdir:\s*(.+?)\s*$/m.exec(text);
