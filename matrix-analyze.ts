@@ -7,11 +7,14 @@
 // cell is asked as one `choice` question whose `criteria` map scale-option ids
 // to their labels; the answer's `choice` selects an option and its `confidence`
 // is the probability. Questions are batched so no classifier call exceeds
-// `MAX_GATE_QUESTIONS` questions or the model's input limit
-// (`classify.maxInputTokens`, else `JEV_MAX_INPUT_TOKENS`). A batch the gateway
-// still refuses as too large is split and retried; a single cell too large on
-// its own is cut to an excerpt through `AnalyzeOptions.trim` and marked
-// `trimmed`. A refusal is never turned into an unknown ("uncertain") cell.
+// `MAX_GATE_QUESTIONS` questions or the provider's request budget: every
+// request is a `BudgetedRequest` (jev-transport.ts) measured against the
+// active provider's declared input limit, sent through the provider's
+// retrying, paced transport. A batch the gateway still refuses as too large is
+// split and retried; a single cell that cannot fit is never sent and becomes a
+// `too_large` error cell (callers such as the ADR gate decompose subjects so
+// this does not happen). A failed call becomes `error` cells, never unknown
+// ("uncertain") ones; refused credentials stop the analysis.
 //
 // The engine is deterministic and pure once the classifier answers are in:
 //   * per-item weighted score (score x weight over confident cells)
@@ -41,6 +44,21 @@
 // ---------------------------------------------------------------------------
 
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { GATEWAYS, type JevProviderCapabilities, type ProviderErrorKind } from './gateway.ts';
+import {
+  budgetFor,
+  budgetRequest,
+  capabilitiesFor,
+  classifyProviderError,
+  createJevTransport,
+  measureRequest,
+  type BudgetedRequest,
+  type ClassifyContext,
+  type JevTransport,
+  type RequestBudget,
+} from './jev-transport.ts';
+import type { Clock } from './clock.ts';
 import {
   CONFIDENCE_THRESHOLD,
   MAX_GATE_QUESTIONS,
@@ -157,8 +175,6 @@ export interface PlannedCell {
   criterionId: string;
   questionId: string;
   question: GateQuestion;
-  /** The criterion text was cut to an excerpt so the cell fits the model's input limit. */
-  trimmed?: boolean;
 }
 
 /** Stable question id for one item x criterion cell. */
@@ -195,18 +211,15 @@ export function planCells(resolved: ResolvedInput): PlannedCell[] {
 }
 
 /**
- * TypeSafe Jev's input limit in tokens. Measured on 2026-11-29 against
- * api.typesafe.ai `jev-latest` (served as jev-1.14.0): a 31,989-token request
- * was answered and a ~35k-token one was refused with HTTP 400
- * `max_tokens_exceeded`. `GET /v1/models` returns only name, description and
- * release date, so this constant applies whenever the classifier reports no
- * `maxInputTokens` from catalog metadata.
+ * TypeSafe Jev's input limit in tokens. The value lives in `GATEWAYS.typesafe.jev`
+ * (gateway.ts), the one place provider limits are declared; this constant is
+ * the default for a classifier that brings neither a transport nor a limit.
  */
-export const JEV_MAX_INPUT_TOKENS = 32_768;
+export const JEV_MAX_INPUT_TOKENS = GATEWAYS.typesafe.jev.maxInputTokens;
 /** Characters per token used for sizing. TypeScript measured ~3.4, so 3 overestimates tokens. */
-export const JEV_CHARS_PER_TOKEN = 3;
+export const JEV_CHARS_PER_TOKEN = GATEWAYS.typesafe.jev.charsPerToken;
 /** Share of the input limit a planned request may fill, leaving room for the gateway's own prompt. */
-export const JEV_INPUT_BUDGET_RATIO = 0.75;
+export const JEV_INPUT_BUDGET_RATIO = GATEWAYS.typesafe.jev.budgetRatio;
 
 /** The serialized request size (state plus questions, in characters) a batch is planned to stay under. */
 export function requestCharBudget(maxInputTokens: number = JEV_MAX_INPUT_TOKENS): number {
@@ -236,7 +249,7 @@ function itemChars(item: AnalysisItem | undefined): number {
  * Chunk planned cells so every classifier call stays within the question cap
  * and, when `maxRequestChars` is given, within that serialized request size.
  * A cell larger than the budget on its own still gets a batch of one; the
- * caller trims it (see `AnalyzeOptions.trim`).
+ * analysis reports it as a `too_large` error cell without sending it.
  */
 export function planBatches(
   resolved: ResolvedInput,
@@ -270,10 +283,68 @@ export function planBatches(
   return batches;
 }
 
-/** Serialized request size of one batch, as `planBatches` estimates it. */
+/** The classifier request for one batch: the batch's state plus its questions. */
+export function batchContext(resolved: ResolvedInput, batch: PlannedCell[]): ClassifyContext {
+  return {
+    state: analysisState(resolved, batch),
+    questions: Object.fromEntries(batch.map((cell) => [cell.questionId, cell.question])),
+  };
+}
+
+/** Exact serialized request size of one batch (what `budgetRequest` measures). */
 export function batchChars(resolved: ResolvedInput, batch: PlannedCell[]): number {
-  return JSON.stringify(analysisState(resolved, batch)).length +
-    JSON.stringify(Object.fromEntries(batch.map((cell) => [cell.questionId, cell.question]))).length;
+  return measureRequest(batchContext(resolved, batch));
+}
+
+/**
+ * #308: the requests an analysis will send, each a `BudgetedRequest` measured
+ * against `budget`. A planned batch that measures over the budget is split
+ * until every part fits; a single cell that cannot fit is returned in
+ * `oversized` (it becomes a `too_large` error cell and is never sent).
+ */
+export function budgetedBatches(
+  resolved: ResolvedInput,
+  budget: RequestBudget,
+  maxQuestions: number = MAX_GATE_QUESTIONS,
+  cells: PlannedCell[] = planCells(resolved),
+): { requests: { cells: PlannedCell[]; request: BudgetedRequest }[]; oversized: PlannedCell[] } {
+  const requests: { cells: PlannedCell[]; request: BudgetedRequest }[] = [];
+  const oversized: PlannedCell[] = [];
+  const place = (batch: PlannedCell[]) => {
+    const request = budgetRequest(batchContext(resolved, batch), budget);
+    if (request) {
+      requests.push({ cells: batch, request });
+      return;
+    }
+    if (batch.length === 1) {
+      oversized.push(batch[0]!);
+      return;
+    }
+    const half = Math.ceil(batch.length / 2);
+    place(batch.slice(0, half));
+    place(batch.slice(half));
+  };
+  for (const batch of planBatches(resolved, maxQuestions, budget.maxChars, cells)) place(batch);
+  return { requests, oversized };
+}
+
+/**
+ * #308: the largest criterion question text that still fits one cell's
+ * request for `item` under `budget`. Callers that build questions (the ADR
+ * gate's subject decomposition) size their units with this, so every cell they
+ * plan fits by construction.
+ */
+export function questionAllowance(item: AnalysisItem, criterion: Omit<AnalysisCriterion, 'question'>, budget: RequestBudget): number {
+  const probe: AnalysisCriterion = { ...criterion, question: '' };
+  const resolved: ResolvedInput = { items: [item], criteria: [probe] };
+  const fixed = batchChars(resolved, planCells(resolved));
+  // The question is embedded once in `instructions`, JSON-escaped; the caller measures escaped length.
+  return Math.max(0, budget.maxChars - fixed);
+}
+
+/** JSON-escaped length of a question text, as it is counted against `questionAllowance`. */
+export function questionChars(text: string): number {
+  return JSON.stringify(text).length - 2;
 }
 
 export interface AnalysisPlan {
@@ -305,6 +376,12 @@ export function estimatePlan(questionCount: number, batchCount: number): Analysi
 
 export type CellConfidence = 'high' | 'medium' | 'low' | null;
 
+/** #308: why a cell has no judgement: the provider call failed (after retries), not an uncertain answer. */
+export interface CellError {
+  kind: ProviderErrorKind;
+  message: string;
+}
+
 export interface CellResult {
   itemId: string;
   criterionId: string;
@@ -316,8 +393,10 @@ export interface CellResult {
   probability: number | null;
   confidence: CellConfidence;
   known: boolean;
-  /** The criterion text was cut to an excerpt to fit the model's input limit. */
-  trimmed?: boolean;
+  /** #308: set when the classifier call failed; such a cell is an error, never an unknown/uncertain cell. */
+  error?: CellError;
+  /** #308: the answer came from the judgement cache (same question text, provider and model). */
+  cached?: boolean;
 }
 
 export interface RankedItem {
@@ -344,6 +423,20 @@ export interface AnalysisUsage {
   classifierCalls: number;
   questions: number;
   batches: number;
+  /** #308: attempts including retries, retries alone, and cells answered from the cache. */
+  attempts?: number;
+  retries?: number;
+  cachedCells?: number;
+}
+
+/** #308: cells without a judgement because the provider call failed, by error kind. */
+export interface AnalysisErrors {
+  cells: number;
+  byKind: Partial<Record<ProviderErrorKind, number>>;
+  /** Up to five distinct provider messages. */
+  messages: string[];
+  provider?: string;
+  model?: string;
 }
 
 export interface PlannedQuestion {
@@ -366,6 +459,8 @@ export interface AnalysisResult {
   review: CellResult[];
   sensitivity: SensitivityResult[];
   usage: AnalysisUsage;
+  /** #308: present when at least one cell is an error cell. */
+  errors?: AnalysisErrors;
 }
 
 function confidenceOf(probability: number | null): CellConfidence {
@@ -396,7 +491,22 @@ function mapCell(planned: PlannedCell, criterion: AnalysisCriterion, answer: any
     probability,
     confidence: confidenceOf(probability),
     known,
-    ...(planned.trimmed ? { trimmed: true } : {}),
+  };
+}
+
+function errorCell(planned: PlannedCell, criterion: AnalysisCriterion, error: CellError): CellResult {
+  return {
+    itemId: planned.itemId,
+    criterionId: planned.criterionId,
+    questionId: planned.questionId,
+    question: criterion.question,
+    optionId: null,
+    choiceLabel: null,
+    score: null,
+    probability: null,
+    confidence: null,
+    known: false,
+    error,
   };
 }
 
@@ -450,10 +560,14 @@ function analytics(
     .map((item) => item.id)
     .filter((itemId) => !cells.some((cell) => cell.itemId === itemId && cell.known && (cell.score ?? 0) > 0));
 
-  const review = cells.filter((cell) => !cell.known);
+  // Error cells are listed under `errors`, not as low-confidence judgements.
+  const review = cells.filter((cell) => !cell.known && !cell.error);
 
   const baselineTop = ordered[0] ?? null;
+  const scoredCriteria = new Set(cells.filter((cell) => cell.known && cell.score !== null && cell.score !== 0).map((cell) => cell.criterionId));
   const sensitivity: SensitivityResult[] = resolved.criteria.map((criterion) => {
+    // A criterion with no non-zero scored cell cannot move any score, so reweighting it never flips the top.
+    if (!scoredCriteria.has(criterion.id)) return { criterionId: criterion.id, halfFlipsTop: false, doubleFlipsTop: false };
     const half = orderedItemIds(resolved, weightedScores(resolved, cells, (id) => (id === criterion.id ? 0.5 : 1)))[0] ?? null;
     const double = orderedItemIds(resolved, weightedScores(resolved, cells, (id) => (id === criterion.id ? 2 : 1)))[0] ?? null;
     return {
@@ -475,6 +589,12 @@ export interface AnalyzeDeps {
   loadHop?: typeof loadHop;
 }
 
+/** #308: a judgement cache keyed by the exact question a cell sends (see `cellCacheKey`). */
+export interface JudgementCache {
+  get(key: string): { choice: string; confidence: number } | undefined;
+  set(key: string, answer: { choice: string; confidence: number }): void;
+}
+
 export interface AnalyzeOptions {
   input: AnalysisInput;
   classify?: GateClassifier;
@@ -484,37 +604,35 @@ export interface AnalyzeOptions {
   hopPath?: string;
   modelId?: string;
   deps?: AnalyzeDeps;
-  /** The model's input limit in tokens; defaults to `classify.maxInputTokens`, then `JEV_MAX_INPUT_TOKENS`. */
+  /** The model's input limit in tokens; lowers the transport's budget (never raises it). */
   maxInputTokens?: number;
-  /**
-   * Shorten one cell's criterion text to at most `maxChars` characters (an
-   * excerpt of the subject it embeds). Called when a single cell is too large
-   * for the input limit, before sending it or after the gateway refused it.
-   * Returns null when the text cannot get shorter; the analysis then stops
-   * with ClassifierUnavailableError.
-   */
-  trim?: (cell: { itemId: string; criterionId: string; question: string }, maxChars: number) => string | null;
   /** Called after each answered batch with the number of cells judged so far. */
   onProgress?: (cellsDone: number) => void;
+  /**
+   * #308: capabilities for a classifier that brings no transport (an injected
+   * one); default: the strictest gateway row. Ignored when `classify.transport` is set.
+   */
+  capabilities?: JevProviderCapabilities;
+  /** #308: time source for retries and pacing of an injected classifier's transport. */
+  clock?: Clock;
+  /** #308: jitter source for retries of an injected classifier's transport. */
+  random?: () => number;
+  /** #308: reuse answers for identical questions; only answered cells are stored. */
+  cache?: JudgementCache;
 }
-
-/** How many times one oversize cell is trimmed further before the analysis stops. */
-const MAX_TRIM_ATTEMPTS = 3;
 
 /** A gateway refusal because the request exceeded the model's input limit. */
 export function inputTooLarge(result: Awaited<ReturnType<GateClassifier>> | undefined): boolean {
-  const text = `${result?.errorMessage ?? ''}`;
-  return /max_tokens_exceeded|context_length_exceeded|maximum context length|too many (input )?tokens|prompt is too long/i.test(text);
+  if (result?.errorKind) return result.errorKind === 'too_large';
+  return classifyProviderError(result, GATEWAYS.typesafe.jev) === 'too_large';
 }
 
 const EMPTY_USAGE: AnalysisUsage = { classifierCalls: 0, questions: 0, batches: 0 };
 
 /**
- * The classifier call itself failed (a provider refusal, an HTTP error, a
- * non-`stop` stop reason, or no answers object). Such a batch has no judgement
- * at all, so it is raised instead of being mapped to unknown cells: an unknown
- * cell means "the model was not confident", and a gate reading a refused call
- * as that would report every cell uncertain and look like NO_DISCRIMINATION.
+ * The provider refused the credentials (HTTP 401/403 or the like). Every
+ * further call would fail the same way, so the analysis stops instead of
+ * reporting every cell as an error. Other failures become `error` cells.
  */
 export class ClassifierUnavailableError extends Error {
   readonly code = 'classifier_unavailable';
@@ -529,31 +647,77 @@ export class ClassifierUnavailableError extends Error {
   }
 }
 
-/** Throw when a classifier result carries no judgement; see ClassifierUnavailableError. */
-function assertClassifierAnswered(result: Awaited<ReturnType<GateClassifier>>): void {
-  if (!result || typeof result !== 'object') throw new ClassifierUnavailableError('classifier returned no result');
-  const detail = typeof result.stopReason === 'string' && result.stopReason !== 'stop'
-    ? result.errorMessage || `stopReason=${result.stopReason}`
-    : result.errorMessage
-      ? result.errorMessage
-      : !result.answers || typeof result.answers !== 'object'
-        ? 'classifier returned no answers'
-        : undefined;
-  if (detail !== undefined) throw new ClassifierUnavailableError(detail.replace(/\s+/g, ' ').trim().slice(0, 500), result.provider, result.model);
+function cleanMessage(text: string | undefined, fallback: string): string {
+  return (text ?? fallback).replace(/\s+/g, ' ').trim().slice(0, 300) || fallback;
+}
+
+/** The transport a classifier call goes through; an injected classifier gets one built here. */
+export function transportFor(classify: GateClassifier, options: Pick<AnalyzeOptions, 'capabilities' | 'clock' | 'random' | 'maxInputTokens'> = {}): JevTransport {
+  if (classify.transport && options.maxInputTokens === undefined) return classify.transport;
+  if (classify.transport) {
+    return createJevTransport(classify, {
+      provider: classify.transport.provider,
+      model: classify.transport.model,
+      capabilities: { ...classify.transport.capabilities, maxAttempts: 1 },
+      maxInputTokens: Math.min(classify.transport.budget.maxInputTokens, options.maxInputTokens!),
+      clock: options.clock,
+    });
+  }
+  return createJevTransport(classify, {
+    provider: 'injected',
+    capabilities: options.capabilities ?? capabilitiesFor(undefined),
+    maxInputTokens: options.maxInputTokens ?? classify.maxInputTokens,
+    clock: options.clock,
+    random: options.random,
+  });
+}
+
+/**
+ * #308: a classifier with a transport attached, so several analyses share one
+ * transport (pacing, concurrency bound, stats). A classifier that already has
+ * one is returned unchanged.
+ */
+export function withTransport(classify: GateClassifier, options: Pick<AnalyzeOptions, 'capabilities' | 'clock' | 'random'> = {}): GateClassifier {
+  if (classify.transport) return classify;
+  const transport = transportFor(classify, options);
+  const wrapped: GateClassifier = (context, callOptions) => classify(context, callOptions);
+  wrapped.transport = transport;
+  wrapped.maxInputTokens = transport.budget.maxInputTokens;
+  return wrapped;
+}
+
+/** #308: cache key of one cell: provider, model and the exact question it sends. */
+export function cellCacheKey(transport: Pick<JevTransport, 'provider' | 'model'>, question: GateQuestion): string {
+  return createHash('sha256')
+    .update(JSON.stringify([transport.provider, transport.model ?? '', question.type, question.instructions, question.criteria ?? null]))
+    .digest('hex');
+}
+
+/** Run `tasks` with at most `limit` in flight; results keep task order. */
+async function pool<T>(tasks: (() => Promise<T>)[], limit: number): Promise<T[]> {
+  const results: T[] = new Array(tasks.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < tasks.length) {
+      const index = next;
+      next += 1;
+      results[index] = await tasks[index]!();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, tasks.length)) }, worker));
+  return results;
 }
 
 export async function analyze(options: AnalyzeOptions): Promise<AnalysisResult> {
   const resolved = resolveInput(options.input);
-  const maxInputTokens = options.maxInputTokens ?? options.classify?.maxInputTokens ?? JEV_MAX_INPUT_TOKENS;
-  const budget = requestCharBudget(maxInputTokens);
-  const batches = planBatches(resolved, options.maxQuestions, budget);
   const planned = planCells(resolved);
-  const plan = estimatePlan(planned.length, batches.length);
 
   if (options.dryRun) {
+    const budget = budgetFor(options.capabilities ?? capabilitiesFor(undefined), 'dry-run', options.maxInputTokens ?? options.classify?.maxInputTokens);
+    const batches = budgetedBatches(resolved, budget, options.maxQuestions, planned);
     return {
       dryRun: true,
-      plan,
+      plan: estimatePlan(planned.length, batches.requests.length + batches.oversized.length),
       questions: planned.map((cell) => ({
         questionId: cell.questionId,
         itemId: cell.itemId,
@@ -573,83 +737,104 @@ export async function analyze(options: AnalyzeOptions): Promise<AnalysisResult> 
 
   const classify = options.classify;
   if (!classify) throw new Error('analysis requires a classifier unless --dry-run');
-
-  const cells: CellResult[] = [];
+  const transport = transportFor(classify, options);
   const criterionOf = new Map(resolved.criteria.map((criterion) => [criterion.id, criterion]));
-  const itemOf = new Map(resolved.items.map((item) => [item.id, item]));
-  const counters = { calls: 0, questions: 0 };
+  const byQuestion = new Map<string, CellResult>();
+  const counters = { calls: 0, questions: 0, cached: 0, attempts: 0, retries: 0 };
+  const errors: AnalysisErrors = { cells: 0, byKind: {}, messages: [] };
+  let fatal: ClassifierUnavailableError | null = null;
 
-  /** Rebuild one cell with its criterion text cut to `maxChars`, or null when it cannot shrink. */
-  const trimCell = (cell: PlannedCell, maxChars: number): PlannedCell | null => {
+  const recordError = (cell: PlannedCell, error: CellError) => {
     const criterion = criterionOf.get(cell.criterionId);
-    const item = itemOf.get(cell.itemId);
-    if (!criterion || !item || !options.trim) return null;
-    const current = cell.question.instructions;
-    const text = options.trim({ itemId: cell.itemId, criterionId: cell.criterionId, question: criterion.question }, maxChars);
-    if (text === null) return null;
-    const question = cellQuestion(item, { ...criterion, question: text });
-    if (question.instructions.length >= current.length) return null;
-    return { ...cell, question, trimmed: true };
+    if (!criterion) return;
+    byQuestion.set(cell.questionId, errorCell(cell, criterion, error));
+    errors.cells += 1;
+    errors.byKind[error.kind] = (errors.byKind[error.kind] ?? 0) + 1;
+    if (errors.messages.length < 5 && !errors.messages.includes(error.message)) errors.messages.push(error.message);
   };
 
-  /** Criterion-text allowance for a single cell, given the whole-request budget. */
-  const textAllowance = (cell: PlannedCell, requestChars: number): number => {
-    const criterion = criterionOf.get(cell.criterionId);
-    const fixed = batchChars(resolved, [cell]) - (criterion ? JSON.stringify(criterion.question).length : 0);
-    return Math.max(0, Math.floor(requestChars - fixed));
-  };
-
-  const judge = async (batch: PlannedCell[], attempt: number): Promise<void> => {
-    // A lone cell already larger than the budget is trimmed before it is sent.
-    if (batch.length === 1 && attempt === 0 && batchChars(resolved, batch) > budget) {
-      const trimmed = trimCell(batch[0]!, textAllowance(batch[0]!, budget));
-      if (trimmed) batch = [trimmed];
+  // Answer what the cache already knows; only the rest is sent.
+  let pending = planned;
+  if (options.cache) {
+    pending = [];
+    for (const cell of planned) {
+      const hit = options.cache.get(cellCacheKey(transport, cell.question));
+      const criterion = criterionOf.get(cell.criterionId);
+      if (hit && criterion) {
+        byQuestion.set(cell.questionId, { ...mapCell(cell, criterion, { type: 'choice', choice: hit.choice, confidence: hit.confidence }), cached: true });
+        counters.cached += 1;
+      } else pending.push(cell);
     }
-    const questionMap: Record<string, GateQuestion> = {};
-    for (const planned of batch) questionMap[planned.questionId] = planned.question;
-    const result = await classify({ state: analysisState(resolved, batch), questions: questionMap });
+    if (counters.cached > 0) options.onProgress?.(counters.cached);
+  }
+
+  const { requests, oversized } = budgetedBatches(resolved, transport.budget, options.maxQuestions, pending);
+  for (const cell of oversized) {
+    recordError(cell, {
+      kind: 'too_large',
+      message: `cell ${cell.questionId} needs ${batchChars(resolved, [cell])} characters on its own, over the ${transport.provider} request budget of ${transport.budget.maxChars}; it was not sent (decompose the subject)`,
+    });
+  }
+
+  const judge = async (batch: PlannedCell[], request: BudgetedRequest): Promise<void> => {
+    if (fatal) return;
+    const result = await transport.send(request);
     counters.calls += 1;
-    if (inputTooLarge(result)) {
-      if (batch.length > 1) {
-        // Split and retry: each half is a smaller request.
-        const half = Math.ceil(batch.length / 2);
-        await judge(batch.slice(0, half), 0);
-        await judge(batch.slice(half), 0);
-        return;
+    counters.attempts += result.attempts ?? 1;
+    counters.retries += Math.max(0, (result.attempts ?? 1) - 1);
+    const kind = result.errorKind ?? null;
+    if (kind === 'too_large' && batch.length > 1) {
+      // The provider's real limit is below the declared one: split and retry.
+      const half = Math.ceil(batch.length / 2);
+      for (const part of [batch.slice(0, half), batch.slice(half)]) {
+        const sub = budgetRequest(batchContext(resolved, part), transport.budget);
+        if (sub) await judge(part, sub);
       }
-      const cell = batch[0]!;
-      const size = batchChars(resolved, batch);
-      const trimmed = attempt < MAX_TRIM_ATTEMPTS ? trimCell(cell, textAllowance(cell, Math.floor(size / 2))) : null;
-      if (!trimmed) {
-        throw new ClassifierUnavailableError(
-          `${(result.errorMessage ?? 'input too large').replace(/\s+/g, ' ').trim().slice(0, 300)}; cell ${cell.questionId} is still too large on its own (${size} characters) after ${attempt} trim${attempt === 1 ? '' : 's'}`,
-          result.provider,
-          result.model,
-        );
-      }
-      await judge([trimmed], attempt + 1);
       return;
     }
-    assertClassifierAnswered(result);
-    counters.questions += batch.length;
-    for (const planned of batch) {
-      const criterion = criterionOf.get(planned.criterionId);
-      if (!criterion) continue;
-      cells.push(mapCell(planned, criterion, result.answers?.[planned.questionId]));
+    if (kind === 'auth') {
+      fatal ??= new ClassifierUnavailableError(cleanMessage(result.errorMessage, 'credentials refused'), result.provider ?? transport.provider, result.model ?? transport.model);
+      return;
     }
-    options.onProgress?.(counters.questions);
+    if (kind !== null) {
+      const message = cleanMessage(result.errorMessage, kind);
+      for (const cell of batch) recordError(cell, { kind, message });
+      return;
+    }
+    counters.questions += batch.length;
+    for (const cell of batch) {
+      const criterion = criterionOf.get(cell.criterionId);
+      if (!criterion) continue;
+      const answer = result.answers?.[cell.questionId];
+      const mapped = mapCell(cell, criterion, answer);
+      byQuestion.set(cell.questionId, mapped);
+      if (options.cache && mapped.optionId !== null && mapped.probability !== null) {
+        options.cache.set(cellCacheKey(transport, cell.question), { choice: mapped.optionId, confidence: mapped.probability });
+      }
+    }
+    options.onProgress?.(counters.questions + counters.cached);
   };
 
-  for (const batch of batches) await judge(batch, 0);
-  const questions = counters.questions;
+  await pool(requests.map(({ cells, request }) => () => judge(cells, request)), transport.capabilities.maxConcurrency);
+  if (fatal) throw fatal;
 
+  // Cells keep input order whatever order the batches answered in.
+  const cells = planned.map((cell) => byQuestion.get(cell.questionId)).filter((cell): cell is CellResult => cell !== undefined);
   const result: AnalysisResult = {
     dryRun: false,
-    plan,
+    plan: estimatePlan(planned.length, requests.length + oversized.length),
     questions: [],
     cells,
-    usage: { classifierCalls: counters.calls, questions, batches: batches.length },
+    usage: {
+      classifierCalls: counters.calls,
+      questions: counters.questions,
+      batches: requests.length,
+      attempts: counters.attempts,
+      retries: counters.retries,
+      cachedCells: counters.cached,
+    },
     ...analytics(resolved, cells),
+    ...(errors.cells > 0 ? { errors: { ...errors, provider: transport.provider, ...(transport.model ? { model: transport.model } : {}) } } : {}),
   };
 
   if (options.record) {
@@ -659,6 +844,15 @@ export async function analyze(options: AnalyzeOptions): Promise<AnalysisResult> 
   }
 
   return result;
+}
+
+/** #308: one line naming error counts by kind, e.g. "3 rate_limited, 1 transient". */
+export function errorCounts(byKind: Partial<Record<ProviderErrorKind, number>>): string {
+  return Object.entries(byKind)
+    .filter(([, count]) => (count ?? 0) > 0)
+    .sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0) || a[0].localeCompare(b[0]))
+    .map(([kind, count]) => `${count} ${kind}`)
+    .join(', ');
 }
 
 function stateItem(item: AnalysisItem): Record<string, unknown> {
@@ -861,6 +1055,12 @@ export function renderMarkdown(result: AnalysisResult): string {
       lines.push(`- ${cell.itemId}/${cell.criterionId}: ${cell.choiceLabel ?? 'unknown'} (p=${cell.probability ?? 'n/a'})`);
     }
   }
+  if (result.errors) {
+    lines.push('', '## Errors', '', `${result.errors.cells} cell(s) have no verdict because the provider call failed (${errorCounts(result.errors.byKind)}).`, '');
+    for (const cell of result.cells.filter((entry) => entry.error)) {
+      lines.push(`- ${cell.itemId}/${cell.criterionId}: ${cell.error!.kind}: ${cell.error!.message}`);
+    }
+  }
   return `${lines.join('\n')}\n`;
 }
 
@@ -945,6 +1145,11 @@ export async function runAnalyze(argv: string[]): Promise<number> {
     });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     if (args.markdown) fs.writeFileSync(args.markdown, renderMarkdown(result));
+    if (result.errors) {
+      // #308: a cell the provider never judged is not a result; say so and fail.
+      process.stderr.write(`matrix analyze: ${result.errors.cells} cell${result.errors.cells === 1 ? '' : 's'} have no verdict because the ${result.errors.provider ?? 'Jev'} call failed after retries (${errorCounts(result.errors.byKind)}): ${result.errors.messages[0] ?? ''}\n`);
+      return 2;
+    }
     return 0;
   } catch (err) {
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);

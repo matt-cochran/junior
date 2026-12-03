@@ -67,12 +67,13 @@ import { createJiraAdapter, type JiraFetch } from './tickets-jira.ts';
 import type { GateClassifier } from './worker.ts';
 import { readExternalContextConsent } from './auth.ts';
 import { runSync } from './spawn-sync.ts';
-import { boundedDiff, changedFileDiff, changedFileText } from './worker-adr-gate.ts';
+import { implementationSubject } from './worker-adr-gate.ts';
+import { openJudgementCache } from './adr-cache.ts';
 import { buildWholeChangeSubject } from './adr-change.ts';
 import { systemClock } from './clock.ts';
 import { runDecide } from './adr-cli-decide.ts';
 import {
-  output, errorOutput, failure, valueAfter, flagSet, currentNow, readingDate, latestPath,
+  output, errorOutput, failure, valueAfter, flagSet, currentNow, readingDate, latestPath, judgementCachePath,
   type AdrCliDeps,
 } from './adr-cli-common.ts';
 export type { AdrCliDeps, AdrGit } from './adr-cli-common.ts';
@@ -82,7 +83,7 @@ export const ADR_CLI_USAGE = [
   '  init [--dir <dir>] [--record-decision] [--yes]',
   '  check --stage design --input <file> [--json]',
   '  check --stage implementation [--base <ref>] [--result <result.json>] [--whole-change]',
-  '        [--no-exclude] [--no-prefilter] [--json]',
+  '        [--no-exclude] [--no-prefilter] [--no-cache] [--json]',
   '  check --stage ticket (--ticket <id> | --draft <file>) [--json]',
   '  decide <F#> (--override --reason <text> | --amend --adr <ADR-NNNN> | --revise)',
   '         [--standing --expires <date|until-adr-change>] [--by <name>]',
@@ -171,13 +172,6 @@ export function defaultBase(deps: AdrCliDeps): string {
   throw new Error('cannot find the default branch (no origin/HEAD, origin/main or origin/master); pass --base <ref>');
 }
 
-function implementationSubject(root: string, path: string, base: string): GateSubject {
-  const diff = changedFileDiff(root, path, base);
-  return diff === null
-    ? {target: path, files: [path], text: changedFileText(root, path), kind: 'file'}
-    : {target: path, files: [path], text: boundedDiff(diff), kind: 'diff'};
-}
-
 function implementationDiffBase(argv: string[], deps: AdrCliDeps): string {
   const base = valueAfter(argv, '--base') ?? defaultBase(deps);
   try {
@@ -192,6 +186,14 @@ function implementationDiffBase(argv: string[], deps: AdrCliDeps): string {
 /** #291: an excluded path is never judged, so it is listed without reading its diff. */
 function subjectFor(root: string, path: string, base: string, isExcluded: (path: string) => boolean): GateSubject {
   return isExcluded(path) ? {target: path, files: [path]} : implementationSubject(root, path, base);
+}
+
+/** Where an implementation check reads changed files: a --result worktree when it exists, else the project. */
+function implementationContentRoot(argv: string[], root: string): string {
+  const result = valueAfter(argv, '--result');
+  if (!result) return root;
+  const worktree = resultWorktree(result);
+  return worktree !== undefined && existsSync(worktree) ? worktree : root;
 }
 
 function implementationSubjects(argv: string[], deps: AdrCliDeps, isExcluded: (path: string) => boolean): GateSubject[] {
@@ -392,25 +394,40 @@ async function checkGateStage(
       : implementationSubjects(argv, deps, isExcluded);
   }
 
-  const gate = await runAdrGate({
-    root,
-    stage,
-    subjects,
-    config: ready.config,
-    adrs: ready.adrs,
-    classify,
-    exclude,
-    ...(flagSet(argv, '--no-prefilter') ? {prefilter: false} : {}),
-    progress: progressReporter(deps),
-    ...(deps.clock ? {clock: deps.clock} : {}),
-  });
+  // #308: unchanged units are not judged again (`--no-cache` judges everything).
+  const cache = flagSet(argv, '--no-cache') ? undefined : openJudgementCache(judgementCachePath(root));
+  const contentRoot = implementationContentRoot(argv, root);
+  let gate: AdrGateResult;
+  try {
+    gate = await runAdrGate({
+      root,
+      stage,
+      subjects,
+      config: ready.config,
+      adrs: ready.adrs,
+      classify,
+      exclude,
+      ...(flagSet(argv, '--no-prefilter') ? {prefilter: false} : {}),
+      progress: progressReporter(deps),
+      ...(deps.clock ? {clock: deps.clock} : {}),
+      ...(cache ? {cache} : {}),
+      readSource: (path) => {
+        try {
+          return readFileSync(join(contentRoot, path), 'utf8');
+        } catch {
+          return null;
+        }
+      },
+    });
+  } finally {
+    // Answers already received are kept even when the run stops.
+    cache?.flush();
+  }
   return {gate, markdown: renderGateMarkdown(gate)};
 }
 
 /** #291: a plan of at least this many cells prints its size before judging starts. */
 const PLAN_LINE_MIN_CELLS = 100;
-/** #291: a plan of at least this many cells also says how to narrow the check. */
-export const LARGE_CHECK_CELLS = 2000;
 const DEFAULT_PROGRESS_INTERVAL_MS = 10_000;
 
 function plural(count: number, word: string): string {
@@ -444,11 +461,15 @@ function progressReporter(deps: AdrCliDeps): (event: GateProgress) => void {
         ...(event.excluded > 0 ? [`${plural(event.excluded, 'generated/vendored file')} skipped`] : []),
         ...(event.prefiltered > 0 ? [`${plural(event.prefiltered, 'unrelated ADR/file pair')} pre-filtered`] : []),
       ];
-      if (event.cells >= PLAN_LINE_MIN_CELLS || skipped.length > 0) {
-        err(`ADR check: judging ${plural(event.cells, 'cell')} (${plural(event.adrs, 'ADR')} x ${plural(event.subjects, 'subject')})${skipped.length > 0 ? `; ${skipped.join(', ')}` : ''}\n`);
+      const decomposed = (event.decomposed ?? 0) > 0 ? `; ${plural(event.decomposed!, 'oversized rule/file pair')} split into symbol/hunk units (${plural(event.units ?? event.cells, 'unit')} in all)` : '';
+      if (event.cells >= PLAN_LINE_MIN_CELLS || skipped.length > 0 || decomposed !== '') {
+        err(`ADR check: judging ${plural(event.cells, 'cell')} (${plural(event.adrs, 'ADR')} x ${plural(event.subjects, 'subject')})${skipped.length > 0 ? `; ${skipped.join(', ')}` : ''}${decomposed}\n`);
       }
-      if (event.cells >= LARGE_CHECK_CELLS) {
-        err(`ADR check: this is a large change set; narrow it with \`junior adr scope --adr <ADR-id>\` (tighter applies_to), a closer --base, or --whole-change\n`);
+      // #308: a large check is decomposed and paced automatically; say what it will cost before it starts.
+      const estimate = event.estimate;
+      if (estimate && (event.cells >= PLAN_LINE_MIN_CELLS || decomposed !== '')) {
+        const cost = estimate.usd === null ? 'price unknown' : `~$${estimate.usd.toFixed(estimate.usd < 0.01 ? 4 : 2)}`;
+        err(`ADR check plan: ${plural(estimate.calls, 'call')} to ${estimate.provider}${estimate.model ? ` ${estimate.model}` : ''} (~${estimate.inputTokens.toLocaleString('en-US')} input tokens, ${cost})${estimate.cachedCells > 0 ? `, ${plural(estimate.cachedCells, 'cell')} from cache` : ''}; paced at ${estimate.maxConcurrency} in flight, ${estimate.minIntervalMs}ms apart; ETA ~${duration(estimate.etaSeconds * 1000)}\n`);
       }
       return;
     }
@@ -482,7 +503,7 @@ function slimFinding(finding: {id: string} & AdrGateFinding): Record<string, unk
     adrHash: finding.adrHash,
     stage: finding.stage,
     ...(finding.deliverable !== undefined ? {deliverable: finding.deliverable} : {}),
-    ...(finding.trimmed ? {trimmed: true} : {}),
+    ...(finding.location ? {location: finding.location} : {}),
     cleared: finding.cleared,
   };
 }

@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { loadAdrs, type Adr } from './adr.ts';
 import type { AdrConfig } from './adr-config.ts';
 import type { GateClassifier } from './worker.ts';
-import { lexicallyRelevant, mustJudge, relevantExcerpt } from './adr-retrieval.ts';
+import { languageFamilyOf, languageMismatch, lexicallyRelevant, mustJudge } from './adr-retrieval.ts';
 import { runAdrGate, type GateSubject } from './adr-gate.ts';
 
 const NOW = new Date('2026-06-01T12:00:00.000Z');
@@ -259,17 +259,43 @@ test('lexicallyRelevant drops a diff that shares no significant word with the AD
   assert.equal(lexicallyRelevant(record, {target: 'src/math.ts', files: ['src/math.ts'], text: '+ export const sum = (a, b) => a + b;'}), false);
 });
 
-// --- relevantExcerpt ----------------------------------------------------------
+// --- #308: language pre-filter -------------------------------------------------
 
-test('relevantExcerpt keeps a design paragraph naming an applies_to path and drops unrelated filler', () => {
-  const filler = Array.from({ length: 400 }, (_, index) => `Filler sentence number ${index} about lunch.`);
-  const text = [...filler.slice(0, 200), 'We move src/registry.ts behind a port.', ...filler.slice(200)].join('\n');
-  const excerpt = relevantExcerpt(adr(), text, 2000);
-  assert.deepEqual([excerpt.includes('src/registry.ts behind a port'), excerpt.includes('number 5 about'), excerpt.length <= 2000], [true, false, true]);
+
+const TS_RULE = { id: 'R1', text: 'Each tool hook imports one client builder: ```typescript import { buildApi } from "../apiFactory" ```' };
+
+test('#308: a TypeScript-specific rule does not apply to a C# file', () => {
+  assert.equal(languageMismatch(adr({ rules: [TS_RULE] }), TS_RULE, { target: 'src/Handler.cs', files: ['src/Handler.cs'] }), true);
 });
 
-test('relevantExcerpt keeps the changed lines of a diff and drops unchanged context first', () => {
-  const diff = ['--- a/src/x.ts', '+++ b/src/x.ts', '@@ -1,900 +1,900 @@', ...Array.from({ length: 900 }, (_, index) => ` context ${index}`), '+const added = true;'].join('\n');
-  const excerpt = relevantExcerpt(adr(), diff, 500, 'diff');
-  assert.deepEqual([excerpt.includes('+const added = true;'), excerpt.includes(' context 3'), excerpt.length <= 500], [true, false, true]);
+test('#308: a TypeScript-specific rule still applies to a .tsx file', () => {
+  assert.equal(languageMismatch(adr({ rules: [TS_RULE] }), TS_RULE, { target: 'src/App.tsx', files: ['src/App.tsx'] }), false);
+});
+
+test('#308: a language-neutral rule applies to every file', () => {
+  const rule = { id: 'R1', text: 'The backend never trusts input from the frontend.' };
+  assert.equal(languageMismatch(adr({ rules: [rule] }), rule, { target: 'src/Handler.cs', files: ['src/Handler.cs'] }), false);
+});
+
+test('#308: a rule naming both C# and TypeScript applies to a C# file', () => {
+  const rule = { id: 'R1', text: 'C# server stubs and the TypeScript client are generated from one OpenAPI spec.' };
+  assert.equal(languageMismatch(adr({ rules: [rule] }), rule, { target: 'src/Handler.cs', files: ['src/Handler.cs'] }), false);
+});
+
+test('#308: a file of unknown language is judged (fail closed)', () => {
+  assert.equal(languageMismatch(adr({ rules: [TS_RULE] }), TS_RULE, { target: 'docs/notes.md', files: ['docs/notes.md'] }), false);
+});
+
+test('#308: a .NET signal in the ADR decision keeps C# files in scope of a rule excerpt that shows only TypeScript', () => {
+  const record = adr({ rules: [TS_RULE], decision: 'Api.Autopilot.Tests (C#) use the same per-client builders.' });
+  assert.equal(languageMismatch(record, TS_RULE, { target: 'src/Handler.cs', files: ['src/Handler.cs'] }), false);
+});
+
+test('#308: an applies_to extension glob is a language signal', () => {
+  const rule = { id: 'R1', text: 'Keep handlers small.' };
+  assert.equal(languageMismatch(adr({ appliesTo: ['**/*.cs'], rules: [rule] }), rule, { target: 'web/app.ts', files: ['web/app.ts'] }), true);
+});
+
+test('#308: SQL and config files have no language family', () => {
+  assert.deepEqual(['a.sql', 'b.json', 'c.yaml'].map(languageFamilyOf), [null, null, null]);
 });

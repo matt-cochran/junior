@@ -13,7 +13,6 @@ import { loadAdrs, type Adr } from './adr.ts';
 import type { AdrConfig } from './adr-config.ts';
 import { adrContentHash, appendDecision, readLedger, type AdrDecisionInput } from './adr-ledger.ts';
 import type { GateClassifier, GateQuestion } from './worker.ts';
-import { ClassifierUnavailableError } from './matrix-analyze.ts';
 import {
   confirmCarried,
   findingsForRule,
@@ -21,6 +20,7 @@ import {
   recordRuleDecision,
   renderGateMarkdown,
   runAdrGate,
+  type GateProgress,
   type GateSubject,
 } from './adr-gate.ts';
 
@@ -665,7 +665,7 @@ test('above adr.prefilterCells a path-scoped file sharing no word with the ADR i
 test('the gate result counts the pairs the pre-filter dropped', async (t) => {
   const {root, adrs, config} = seed(t);
   const result = await run(root, {...config, prefilterCells: 0}, fakeClassifier().classify, {adrs, subjects: [UNRELATED, RELATED]});
-  assert.deepEqual(result.prefiltered, {pairs: 1, cells: 1, threshold: 0});
+  assert.deepEqual(result.prefiltered, {pairs: 1, cells: 1, threshold: 0, lexical: {pairs: 1, cells: 1}});
 });
 
 test('below adr.prefilterCells every path-scoped file is judged', async (t) => {
@@ -696,7 +696,7 @@ test('renderGateMarkdown names the pre-filtered pairs and --no-prefilter', async
 test('the gate reports its plan and then each judged rule to progress', async (t) => {
   const {root, adrs, config} = seed(t);
   const events: unknown[] = [];
-  await run(root, config, fakeClassifier().classify, {adrs, subjects: fileRows(3), progress: (event) => events.push(event)});
+  await run(root, config, fakeClassifier().classify, {adrs, subjects: fileRows(3), progress: (event) => events.push(event.phase === 'plan' ? {phase: event.phase, adrs: event.adrs, subjects: event.subjects, cells: event.cells, excluded: event.excluded, prefiltered: event.prefiltered} : event)});
   assert.deepEqual(events, [
     {phase: 'plan', adrs: 1, subjects: 3, cells: 3, excluded: 0, prefiltered: 0},
     {phase: 'judge', adrIndex: 1, adrs: 1, adrId: 'ADR-0001', cellsDone: 3, cells: 3},
@@ -721,48 +721,184 @@ function sizeLimited(limit: number) {
   return { classify, sent };
 }
 
-test('a single subject larger than the input limit is judged on its changed lines and the finding is marked trimmed', async (t) => {
+test('#308: a subject larger than the request budget is judged in hunk units and the finding cites the hunk', async (t) => {
   const { root, adrs, config } = seed(t);
-  const { classify, sent } = sizeLimited(60_000);
+  const { classify } = sizeLimited(60_000);
   const result = await run(root, config, classify, {
     stage: 'implementation',
     adrs: adrs.filter((adr) => adr.id === 'ADR-0001'),
     subjects: [{ target: 'src/big.ts', files: ['src/big.ts'], text: bigDiff(), kind: 'diff' }],
   });
   assert.deepEqual(
-    [result.findings.map((finding) => [finding.target, finding.verdict, finding.trimmed]), /relevantChangeMarker/.test(sent.at(-1) ?? ''), (sent.at(-1) ?? '').includes('unchanged17 ')],
-    [[['src/big.ts', 'contradicts', true]], true, false],
+    result.findings.map((finding) => [finding.target, finding.verdict, finding.location?.level, finding.location?.startLine]),
+    [['src/big.ts', 'contradicts', 'hunk', 6001]],
   );
 });
 
-test('a gate whose classifier refuses every request as too large stops with ClassifierUnavailableError', async (t) => {
+test('#308: no request of a decomposed subject exceeds the provider budget', async (t) => {
+  const { root, adrs, config } = seed(t);
+  const { classify, sent } = sizeLimited(Number.POSITIVE_INFINITY);
+  await run(root, config, classify, {
+    stage: 'implementation',
+    adrs: adrs.filter((adr) => adr.id === 'ADR-0001'),
+    subjects: [{ target: 'src/big.ts', files: ['src/big.ts'], text: bigDiff(), kind: 'diff' }],
+  });
+  assert.deepEqual(sent.filter((body) => body.length > 73_728).length, 0);
+});
+
+test('#308: a gate whose provider refuses every request reports error cells and PROVIDER_ERROR, not uncertain findings', async (t) => {
   const { root, adrs, config } = seed(t);
   const { classify } = sizeLimited(0);
-  await assert.rejects(
-    run(root, config, classify, {
-      stage: 'implementation',
-      adrs: adrs.filter((adr) => adr.id === 'ADR-0001'),
-      subjects: [{ target: 'src/big.ts', files: ['src/big.ts'], text: bigDiff(), kind: 'diff' }],
-    }),
-    ClassifierUnavailableError,
+  const result = await run(root, config, classify, {
+    stage: 'implementation',
+    adrs: adrs.filter((adr) => adr.id === 'ADR-0001'),
+    subjects: [{ target: 'src/big.ts', files: ['src/big.ts'], text: bigDiff(), kind: 'diff' }],
+  });
+  assert.deepEqual(
+    [result.findings.length, result.verdicts?.error, result.inconclusive, /^PROVIDER_ERROR: 1 of 1 cells .*1 too_large/.test(result.inconclusiveReason ?? '')],
+    [0, 1, true, true],
   );
 });
 
-test('a large rule reports completed cells before its next classifier batch begins', async (t) => {
+test('a large rule reports completed cells after each answered batch, before the rule ends', async (t) => {
   const {root, adrs, config} = seed(t);
   const events: Array<{phase: string; cellsDone?: number}> = [];
-  const base = fakeClassifier().classify;
-  let calls = 0;
-  let progressBeforeSecondBatch: number | undefined;
-  const classify: GateClassifier = async (context, options) => {
-    calls += 1;
-    if (calls === 2) progressBeforeSecondBatch = events.at(-1)?.cellsDone;
-    return base(context, options);
-  };
-  const result = await run(root, config, classify, {
+  // #308: batches run side by side up to the provider's concurrency; progress still counts each answered batch.
+  const result = await run(root, config, fakeClassifier().classify, {
     adrs,
     subjects: fileRows(45),
     progress: (event) => events.push(event),
   });
-  assert.ok(progressBeforeSecondBatch !== undefined && progressBeforeSecondBatch > 0 && progressBeforeSecondBatch < result.checked);
+  const done = events.filter((event) => event.phase === 'judge').map((event) => event.cellsDone!);
+  assert.ok(done.some((count) => count > 0 && count < result.checked) && done.at(-1) === result.checked);
+});
+
+// --- #308: units, aggregation, language filter, cache, errors -----------------
+
+/** A C# file with `count` methods; `bad` methods contain a fire-and-forget Task.Run. */
+function handlerSource(count: number, bad: number[] = []): string {
+  const lines = ['namespace Demo', '{', '    public class Handler', '    {'];
+  for (let method = 0; method < count; method += 1) {
+    lines.push(`    public async Task Handle${method}(Request request)`, '    {');
+    for (let line = 0; line < 60; line += 1) lines.push(`        var step${line} = await Step${line}(request); // ${'.'.repeat(40)}`);
+    lines.push(bad.includes(method) ? '        _ = Task.Run(() => Work(request));' : '        await Work(request);', '    }', '');
+  }
+  lines.push('    }', '}');
+  return lines.join('\n');
+}
+
+/** A diff that changes the last line of every method (so every method is touched). */
+function handlerDiff(path: string, count: number, after: string): string {
+  const lines = after.split('\n');
+  const out = [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`];
+  lines.forEach((line, index) => {
+    if (!/Work\(request\)/.test(line)) return;
+    out.push(`@@ -${index + 1},1 +${index + 1},1 @@`, '-        Work(request).Wait();', `+${line}`);
+  });
+  return out.join('\n');
+}
+
+/** Contradicts any question whose subject contains Task.Run, conforms otherwise; records request sizes. */
+function taskRunJudge() {
+  const sizes: number[] = [];
+  const classify: GateClassifier = async ({state, questions}) => {
+    sizes.push(JSON.stringify(state).length + JSON.stringify(questions).length);
+    return {answers: Object.fromEntries(Object.entries(questions).map(([id, question]) => [id, {
+      type: 'choice',
+      choice: question.instructions.includes('+        _ = Task.Run') ? 'contradicts' : 'conforms',
+      confidence: 0.95,
+    }]))};
+  };
+  return {classify, sizes};
+}
+
+function bigHandlerSubject(root: string, bad: number[]): GateSubject {
+  const path = 'src/Handler.cs';
+  const after = handlerSource(60, bad);
+  mkdirSync(join(root, 'src'), {recursive: true});
+  writeFileSync(join(root, path), after);
+  // Pad the diff past one request so the file cannot be judged whole.
+  const text = `${handlerDiff(path, 60, after)}\n${Array.from({length: 2500}, (_, index) => ` // context ${index} ${'.'.repeat(30)}`).join('\n')}`;
+  return {target: path, files: [path], kind: 'diff', text};
+}
+
+test('#308: one contradicting method makes the file a contradiction that cites the method', async (t) => {
+  const {root, adrs, config} = seed(t);
+  const {classify} = taskRunJudge();
+  const result = await run(root, config, classify, {stage: 'implementation', adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [bigHandlerSubject(root, [17])]});
+  assert.deepEqual(result.findings.map((finding) => [finding.target, finding.verdict, finding.location?.level, finding.location?.symbol]), [['src/Handler.cs', 'contradicts', 'symbol', 'Handle17']]);
+});
+
+test('#308: a file whose every method conforms is not a finding', async (t) => {
+  const {root, adrs, config} = seed(t);
+  const result = await run(root, config, taskRunJudge().classify, {stage: 'implementation', adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [bigHandlerSubject(root, [])]});
+  assert.deepEqual([result.findings.length, result.verdicts?.conforms], [0, 1]);
+});
+
+test('#308: the result counts decomposed pairs and units by level', async (t) => {
+  const {root, adrs, config} = seed(t);
+  const result = await run(root, config, taskRunJudge().classify, {stage: 'implementation', adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [bigHandlerSubject(root, [])]});
+  assert.deepEqual([result.units?.decomposedPairs, (result.units?.levels.symbol ?? 0) > 1], [1, true]);
+});
+
+test('#308: renderGateMarkdown cites the file lines and symbol of a contradiction', async (t) => {
+  const {root, adrs, config} = seed(t);
+  const result = await run(root, config, taskRunJudge().classify, {stage: 'implementation', adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [bigHandlerSubject(root, [3])]});
+  assert.match(renderGateMarkdown(result), /\| src\/Handler\.cs:\d+-\d+ \(Handle3\) \| contradicts \|/);
+});
+
+test('#308: an error in one unit and conforming others leaves the file without a verdict', async (t) => {
+  const {root, adrs, config} = seed(t);
+  let calls = 0;
+  const base = taskRunJudge().classify;
+  const classify: GateClassifier = async (context, options) => {
+    calls += 1;
+    return calls === 1 ? {status: 422, errorMessage: 'TypeSafe Jev HTTP 422: unprocessable'} : base(context, options);
+  };
+  const result = await run(root, config, classify, {stage: 'implementation', adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [bigHandlerSubject(root, [])]});
+  assert.deepEqual([result.verdicts?.error, result.verdicts?.conforms, result.inconclusive], [1, 0, true]);
+});
+
+test('#308: refused credentials stop the gate with ClassifierUnavailableError', async (t) => {
+  const {root, adrs, config} = seed(t);
+  const classify: GateClassifier = async () => ({status: 401, errorMessage: 'TypeSafe Jev HTTP 401: invalid api key'});
+  await assert.rejects(run(root, config, classify, {adrs}), /classifier unavailable/);
+});
+
+test('#308: a rule specific to TypeScript is not judged against a C# file, and the pair is counted', async (t) => {
+  const root = project(t);
+  const dir = join(root, 'docs', 'adr');
+  mkdirSync(dir, {recursive: true});
+  writeFileSync(join(dir, '0001-fe.md'), madr({id: 'ADR-0001', applies_to: "['src/**']", rules: '\n  - id: R1\n    text: "Tool hooks import one client builder from the React apiFactory."'}));
+  const config: AdrConfig = {dir: 'docs/adr', format: 'junior', gate: 'enforce'};
+  const result = await run(root, config, fakeClassifier().classify, {
+    stage: 'implementation',
+    adrs: loadAdrs(dir),
+    subjects: [{target: 'src/Handler.cs', files: ['src/Handler.cs'], text: '+ var x = 1;', kind: 'diff'}, {target: 'src/hook.ts', files: ['src/hook.ts'], text: '+ export const x = 1;', kind: 'diff'}],
+  });
+  assert.deepEqual([result.checked, result.prefiltered?.language], [1, {pairs: 1, cells: 1}]);
+});
+
+test('#308: a second run with the judgement cache sends no request for unchanged units', async (t) => {
+  const {root, adrs, config} = seed(t);
+  const store = new Map<string, {choice: string; confidence: number}>();
+  const cache = {get: (key: string) => store.get(key), set: (key: string, value: {choice: string; confidence: number}) => { store.set(key, value); }};
+  const subject = bigHandlerSubject(root, [5]);
+  await run(root, config, taskRunJudge().classify, {stage: 'implementation', adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [subject], cache});
+  const second = taskRunJudge();
+  const result = await run(root, config, second.classify, {stage: 'implementation', adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [subject], cache});
+  assert.deepEqual([second.sizes.length, result.findings.map((finding) => finding.verdict)], [0, ['contradicts']]);
+});
+
+test('#308: the plan event carries a call, token and ETA estimate before the first call', async (t) => {
+  const {root, adrs, config} = seed(t);
+  const events: GateProgress[] = [];
+  const {classify, sizes} = taskRunJudge();
+  let callsAtPlan = -1;
+  await run(root, config, classify, {stage: 'implementation', adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [bigHandlerSubject(root, [])], progress: (event) => {
+    if (event.phase === 'plan') callsAtPlan = sizes.length;
+    events.push(event);
+  }});
+  const plan = events.find((event) => event.phase === 'plan');
+  assert.deepEqual([callsAtPlan, plan?.phase === 'plan' && plan.estimate?.calls === sizes.length, plan?.phase === 'plan' && (plan.estimate?.inputTokens ?? 0) > 0], [0, true, true]);
 });

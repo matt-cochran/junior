@@ -32,7 +32,84 @@ export type Gateway = {
   jevModel: string;
   /** `pi` uses the Pi registry classifier; `http` calls the gateway directly. */
   jevTransport: 'pi' | 'http';
+  /** #308: what this gateway accepts for one Jev call, and how it says no. */
+  jev: JevProviderCapabilities;
 };
+
+/** #308: how a failed Jev call is read. `too_large` is split, `rate_limited`
+ * and `transient` are retried with backoff, `auth` stops the run, the rest
+ * become `error` cells. None of them is ever a verdict. */
+export type ProviderErrorKind = 'too_large' | 'rate_limited' | 'auth' | 'transient' | 'malformed' | 'unknown';
+
+/** One error class: HTTP statuses (when the transport reports one) or message patterns. */
+export type ProviderErrorRule = { statuses: readonly number[]; patterns: readonly RegExp[] };
+
+export type ProviderErrorTaxonomy = Record<'too_large' | 'rate_limited' | 'auth' | 'transient', ProviderErrorRule>;
+
+/**
+ * #308: a Jev provider's request limits, pacing and error taxonomy, declared
+ * once per gateway. Batch planning, the request budget, retries, pacing,
+ * `junior doctor` and the plan estimate all read these values; a project can
+ * override the numbers with `jev.limits` in delivery.config.json.
+ */
+export type JevProviderCapabilities = {
+  /** Input limit of one request in tokens. */
+  maxInputTokens: number;
+  /** Characters per token used to size requests; low on purpose, so token use is overestimated. */
+  charsPerToken: number;
+  /** Share of the input limit a request may fill, leaving room for the gateway's own prompt. */
+  budgetRatio: number;
+  /** Requests in flight at once. */
+  maxConcurrency: number;
+  /** Minimum milliseconds between request starts. */
+  minIntervalMs: number;
+  /** One attempt is abandoned (and counted transient) after this long. */
+  requestTimeoutMs: number;
+  /** Attempts per request for retryable errors (rate_limited, transient, malformed), first included. */
+  maxAttempts: number;
+  /** Exponential backoff base and cap, before jitter. */
+  backoffBaseMs: number;
+  backoffMaxMs: number;
+  /** A Retry-After longer than this is capped (the attempt still waits, then retries). */
+  maxRetryAfterMs: number;
+  /** Typical latency of one call, for the plan's ETA. */
+  typicalLatencyMs: number;
+  /** Price per million input tokens in USD, for the plan's cost estimate; null when unknown. */
+  usdPerMillionInputTokens: number | null;
+  /** How this provider reports each failure class. */
+  errors: ProviderErrorTaxonomy;
+};
+
+/** Message patterns every provider shares; a gateway row adds its own. */
+const COMMON_ERRORS: ProviderErrorTaxonomy = {
+  too_large: {
+    statuses: [413],
+    patterns: [/max_tokens_exceeded/i, /context_length_exceeded/i, /maximum context length/i, /too many (input )?tokens/i, /prompt is too long/i, /request (entity )?too large/i],
+  },
+  rate_limited: {
+    statuses: [429],
+    patterns: [/rate.?limit/i, /too many requests/i, /\b(?:HTTP|status|error)\s*\(?429\b/i, /quota exceeded/i],
+  },
+  auth: {
+    statuses: [401, 403],
+    patterns: [/\b(?:HTTP|status|error)\s*\(?40[13]\b/i, /invalid api key/i, /unauthori[sz]ed/i, /authentication failed/i, /permitted hostnames only/i],
+  },
+  transient: {
+    statuses: [408, 425, 500, 502, 503, 504, 520, 522, 524, 529],
+    patterns: [/\b(?:HTTP|status|error)\s*\(?5\d\d\b/i, /timed? ?out/i, /ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|fetch failed|network error/i, /overloaded/i, /temporarily unavailable/i],
+  },
+};
+
+function withErrors(extra: Partial<ProviderErrorTaxonomy>): ProviderErrorTaxonomy {
+  const merged = {} as ProviderErrorTaxonomy;
+  for (const kind of Object.keys(COMMON_ERRORS) as (keyof ProviderErrorTaxonomy)[]) {
+    merged[kind] = {
+      statuses: [...COMMON_ERRORS[kind].statuses, ...(extra[kind]?.statuses ?? [])],
+      patterns: [...COMMON_ERRORS[kind].patterns, ...(extra[kind]?.patterns ?? [])],
+    };
+  }
+  return merged;
+}
 
 export const GATEWAYS: Record<GatewayKind, Gateway> = {
   openrouter: {
@@ -41,6 +118,28 @@ export const GATEWAYS: Record<GatewayKind, Gateway> = {
     authKey: 'openrouter',
     jevModel: 'typesafe/jev-1.13',
     jevTransport: 'pi',
+    jev: {
+      // Pi's catalog lists typesafe/jev-1.13 on OpenRouter with a 262,144-token
+      // context window; the classifier's own catalog value wins when lower.
+      maxInputTokens: 262_144,
+      charsPerToken: 3,
+      budgetRatio: 0.75,
+      maxConcurrency: 4,
+      minIntervalMs: 100,
+      requestTimeoutMs: 60_000,
+      maxAttempts: 5,
+      backoffBaseMs: 1_000,
+      backoffMaxMs: 30_000,
+      maxRetryAfterMs: 120_000,
+      typicalLatencyMs: 2_500,
+      // Pi catalog price for typesafe/jev-1.13 (input only; output is free).
+      usdPerMillionInputTokens: 0.042,
+      errors: withErrors({
+        // OpenRouter reports the upstream's refusal in the message text.
+        rate_limited: { statuses: [], patterns: [/\b429\b/] },
+        transient: { statuses: [], patterns: [/\b50[234]\b/, /provider returned error/i] },
+      }),
+    },
   },
   typesafe: {
     baseUrl: 'https://api.typesafe.ai',
@@ -49,6 +148,30 @@ export const GATEWAYS: Record<GatewayKind, Gateway> = {
     authKey: 'typesafe',
     jevModel: 'jev-latest',
     jevTransport: 'http',
+    jev: {
+      // Measured 2026-11-29 against jev-latest (jev-1.14.0): a 31,989-token
+      // request was answered, a ~35k one refused with HTTP 400
+      // max_tokens_exceeded. GET /v1/models publishes no limit.
+      maxInputTokens: 32_768,
+      charsPerToken: 3,
+      budgetRatio: 0.75,
+      // #308: an unpaced large check got HTTP 429 api_usage_error on 452 of
+      // 2094 calls, so requests are paced and bounded.
+      maxConcurrency: 4,
+      minIntervalMs: 250,
+      requestTimeoutMs: 60_000,
+      maxAttempts: 6,
+      backoffBaseMs: 1_000,
+      backoffMaxMs: 30_000,
+      maxRetryAfterMs: 120_000,
+      typicalLatencyMs: 2_500,
+      usdPerMillionInputTokens: 0.042,
+      errors: withErrors({
+        // HTTP 400 {"detail":{"error_type":"max_tokens_exceeded"}} is matched by the common too_large patterns.
+        // HTTP 429 api_usage_error "Rate limit exceeded. Please retry shortly."
+        rate_limited: { statuses: [], patterns: [/api_usage_error/] },
+      }),
+    },
   },
 };
 
