@@ -7,26 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Provider capabilities are first-class (#308). Each Jev gateway (`typesafe`,
+  `openrouter`) declares its input-token limit, request budget (75% at 3
+  characters per token), concurrency, pacing, timeout, retry policy, price and
+  error taxonomy (`too_large`, `rate_limited`, `auth`, `transient`) in one
+  place in `gateway.ts`. A project can tighten them with `jev.limits` in
+  `delivery.config.json` (an unknown field is rejected). `junior doctor`
+  reports the active provider's limits under `gateways.jev.limits`, and
+  `junior config routing` prints a one-line summary. ADR check, handoff
+  readiness, `matrix analyze` and `plan --jev` all go through the same
+  transport, so switching provider keeps them working.
+- Requests are budgeted by type. A classifier request is a `BudgetedRequest`
+  that only `budgetRequest` builds, after measuring it against the provider's
+  budget; the transport asserts the budget again before the network call, and
+  a project classifier throws `BudgetViolation` for an oversized request
+  instead of sending it.
+- Retries and pacing. Rate limits (HTTP 429, TypeSafe `api_usage_error`) and
+  transient errors (408/425/5xx, network errors, timeouts) are retried with
+  bounded exponential backoff and jitter, honouring `Retry-After` up to a cap.
+  Requests run at most `maxConcurrency` in flight and `minIntervalMs` apart, and
+  a rate limit pauses every request of that provider.
+- ADR subjects are decomposed by a granularity ladder instead of trimmed:
+  change set, then file, then changed symbol (method, class or function, found
+  by a brace/indent/heading heuristic), then hunk, then line fragment. The
+  largest unit that fits the budget is judged whole with its changed lines
+  marked. A file takes the worst verdict of its units (contradicts > error >
+  uncertain), conforms only when every unit conforms or is not applicable, and
+  its finding cites `file:start-end (symbol)`. The result reports `units`
+  (counts per level and decomposed pairs).
+- A judgement cache. `.delivery/adr-check/judgements.json` keeps each answered
+  question keyed by a hash of provider, model, rule and unit text, so unchanged
+  units are not judged again. `--no-cache` judges everything.
+- A language pre-filter. A rule whose ADR names only one language family
+  (TypeScript/React, .NET/C#, Python, Go, Rust, JVM), by text or `applies_to`
+  extension, is not judged against a file of another known family. Ambiguous
+  pairs are judged; the result reports `prefiltered.language`.
+- A plan estimate. Before judging, a large or decomposed check prints the call
+  count, input tokens, cost and ETA at the provider's pacing, replacing the
+  advice to narrow the check.
+
 ### Fixed
 
-- `junior adr check` (and every `matrix analyze` caller) no longer turns a
-  failed Jev call into "uncertain" cells. A refused or failed classifier call
-  (a non-`stop` stop reason, an error message, or no answers) raises
-  `ClassifierUnavailableError`; `adr check` exits 1 naming the provider error
-  and leaves `latest.json` alone, instead of reporting thousands of unscored
-  findings as INCONCLUSIVE NO_DISCRIMINATION.
-- ADR and matrix batches fit the model's input limit. The classifier state now
-  carries only the current batch's items and criteria, without repeating each
-  criterion's question (every batch used to carry every subject's text, which
-  overflowed TypeSafe Jev with HTTP 400 `max_tokens_exceeded`). Batches are
-  sized to `classify.maxInputTokens` from catalog metadata when present, else
-  `JEV_MAX_INPUT_TOKENS` (32,768, measured against `jev-latest`; TypeSafe's
-  `/v1/models` exposes no limit), at 75% and 3 characters per token. A batch the
-  gateway still refuses as too large is split and retried; a single subject too
-  large on its own is judged on its relevant excerpt (changed lines and whole
-  hunks for a diff, applies_to or on-topic lines otherwise), and its finding is
-  marked `trimmed` ("(excerpt)" in the report). A cell that stays too large after
-  three trims stops the check loudly. (#291)
+- A failed Jev call is never a verdict (#308). `matrix analyze` records a cell
+  whose call failed after retries as an `error` cell with the provider message
+  and kind (it is not unknown, not reviewed and not cached), and exits 2
+  naming the error counts. `junior adr check` counts `error` separately from
+  `uncertain`, leaves error cells out of the NO_DISCRIMINATION ratio, and ends
+  INCONCLUSIVE (exit 2) with `PROVIDER_ERROR: N of M cells have no verdict ...`
+  naming the provider, model, counts per kind and the first message. Refused
+  credentials still stop the check with `ClassifierUnavailableError` (exit 1).
+- ADR and matrix batches fit the model's input limit. The classifier state
+  carries only the current batch's items and criteria. Batches are sized by
+  measured characters against the provider budget; a batch the gateway still
+  refuses as too large is split and retried, and a single cell too large to
+  send becomes a `too_large` error cell instead of being dropped. (#291, #308)
+- The `trimmed` excerpt marker and the 60,000-character diff cap are gone: a
+  large diff is decomposed instead, so no hunk is dropped.
 
 ## [0.22.0] - 2026-11-29
 
