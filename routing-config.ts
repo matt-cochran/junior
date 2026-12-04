@@ -113,6 +113,12 @@ export function inspectCallRouting(cwd: string, env: NodeJS.ProcessEnv = process
   };
 }
 
+/** #308: one line of the provider's declared request limits (overrides show in `junior doctor`). */
+function jevLimitLine(kind: GatewayKind): string {
+  const limits = GATEWAYS[kind].jev;
+  return `${limits.maxInputTokens.toLocaleString('en-US')} input tokens per request, ${limits.maxConcurrency} in flight, ${limits.minIntervalMs}ms between starts, ${limits.maxAttempts} attempts for rate limits and transient errors`;
+}
+
 /** Human-readable explanation with optional priority-guided recommendation. */
 export function renderCallRouting(snapshot: CallRouting, priority?: RoutingPriority): string {
   const {coding, jev} = snapshot;
@@ -123,6 +129,7 @@ export function renderCallRouting(snapshot: CallRouting, priority?: RoutingPrior
     coding.upstream,
     `Jev: selected ${jev.provider}; ${jev.status}${jev.resolved ? ` via ${jev.resolved}` : ` (intended ${jev.candidate})`}.`,
     `Jev ${jev.candidate === 'openrouter' ? 'default ' : ''}endpoint: ${jev.endpoint}; model ${jev.model}; ${jev.transport}.`,
+    `Jev request limits (${jev.candidate}): ${jevLimitLine(jev.candidate)}.`,
     `Jev credential source: ${jev.keySource.name ?? 'none configured'} (values hidden).`,
     jev.provider === 'typesafe' ? 'Typesafe is pinned: Jev never falls back to OpenRouter.' : jev.provider === 'openrouter' ? 'OpenRouter is pinned: Jev never switches to Typesafe automatically.' : 'Auto allows a destination change when available credentials change.',
     ...(jev.error ? [`Jev blocked: ${jev.error.message}`] : []),

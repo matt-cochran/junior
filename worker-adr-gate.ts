@@ -100,13 +100,12 @@ export async function designGate(opts: {
  * result needs a human decision; an unattended run stops as needs_operator.
  */
 
-/** The changed file's content for the classifier, bounded; a gate that sees
- * only a path cannot judge conformance. */
-export const CHANGED_FILE_TEXT_LIMIT = 6000;
+/** The changed file's content for the classifier, whole. #308: nothing is
+ * truncated here; the gate decomposes a subject too large for one request
+ * (adr-units.ts) instead. */
 export function changedFileText(root: string, path: string): string {
   try {
-    const text = readFileSync(join(root, path), 'utf8');
-    return text.length > CHANGED_FILE_TEXT_LIMIT ? `${text.slice(0, CHANGED_FILE_TEXT_LIMIT)}\n[truncated]` : text;
+    return readFileSync(join(root, path), 'utf8');
   } catch {
     return '(file deleted or unreadable)';
   }
@@ -141,50 +140,12 @@ export function changedFileDiff(root: string, path: string, base: string): strin
   }
 }
 
-/** Keep whole diff hunks from the start until the subject limit, then say how
- * many were left out. A header that cannot share the limit with the marker is
- * bounded too, so the marker is always present. */
-export function boundedDiff(diff: string): string {
-  if (diff.length <= CHANGED_FILE_TEXT_LIMIT) return diff;
-
-  const hunkStart = diff.startsWith('@@ ') ? 0 : diff.indexOf('\n@@ ') + 1;
-  if (hunkStart <= 0) {
-    const marker = '\n[truncated: 1 more hunk]';
-    return `${diff.slice(0, Math.max(0, CHANGED_FILE_TEXT_LIMIT - marker.length))}${marker}`;
-  }
-
-  const header = diff.slice(0, hunkStart);
-  const rest = diff.slice(hunkStart);
-  const starts = [0];
-  let offset = rest.indexOf('\n@@ ');
-  while (offset >= 0) {
-    starts.push(offset + 1);
-    offset = rest.indexOf('\n@@ ', offset + 1);
-  }
-
-  let kept = 0;
-  let body = header;
-  for (let index = 0; index < starts.length; index += 1) {
-    const end = index + 1 < starts.length ? starts[index + 1] : rest.length;
-    const next = header + rest.slice(0, end);
-    const marker = `\n[truncated: ${starts.length - index - 1} more hunks]`;
-    if (next.length + marker.length > CHANGED_FILE_TEXT_LIMIT) break;
-    body = next;
-    kept = index + 1;
-  }
-
-  const marker = `\n[truncated: ${starts.length - kept} more hunks]`;
-  if (body.length + marker.length > CHANGED_FILE_TEXT_LIMIT) {
-    body = body.slice(0, Math.max(0, CHANGED_FILE_TEXT_LIMIT - marker.length));
-  }
-  return `${body}${marker}`;
-}
-
-function implementationSubject(root: string, path: string, base: string): {target: string; files: string[]; text: string; kind: 'diff' | 'file'} {
+/** One changed file as a gate subject: its whole diff against `base`, or its whole text without one. */
+export function implementationSubject(root: string, path: string, base: string): {target: string; files: string[]; text: string; kind: 'diff' | 'file'} {
   const diff = changedFileDiff(root, path, base);
   return diff === null
     ? {target: path, files: [path], text: changedFileText(root, path), kind: 'file'}
-    : {target: path, files: [path], text: boundedDiff(diff), kind: 'diff'};
+    : {target: path, files: [path], text: diff, kind: 'diff'};
 }
 
 export async function implementationGate(opts: {
@@ -207,6 +168,13 @@ export async function implementationGate(opts: {
     root: opts.cwd,
     stage: 'implementation',
     subjects: opts.changedFiles.map((path) => implementationSubject(contentRoot, path, 'HEAD')),
+    readSource: (path: string) => {
+      try {
+        return readFileSync(join(contentRoot, path), 'utf8');
+      } catch {
+        return null;
+      }
+    },
     config: resolved.config,
     adrs: loadGateAdrs(opts.cwd, resolved.config),
     ...(opts.deliverable !== undefined ? {deliverable: opts.deliverable} : {}),

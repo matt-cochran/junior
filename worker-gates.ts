@@ -7,7 +7,8 @@ import { loadPlaybooks } from './playbooks.ts';
 import { routeTools, type ToolRoute } from './tool-routing.ts';
 import type { GitEvidence, EvidenceDelta } from './evidence.ts';
 import { resolveApiKeyFromEnvironment, readOpenRouterAuthFile, openRouterAuthPath, type BillingFetch } from './billing.ts';
-import { resolveJevGateway, validateJevProvider, type JevProvider, type GatewayDeps, type ResolvedJevGateway } from './gateway.ts';
+import { GATEWAYS, resolveJevGateway, validateJevProvider, type JevProvider, type GatewayDeps, type ResolvedJevGateway, type ProviderErrorKind, type JevProviderCapabilities } from './gateway.ts';
+import { BudgetViolation, applyCapabilityOverrides, budgetRequest, createJevTransport, measureRequest, validateCapabilityOverrides, type JevTransport } from './jev-transport.ts';
 import { readDataPolicy } from './data-policy.ts';
 import type { ClarifyDeps } from './clarify.ts';
 import type { PiCapabilities } from './pi-isolation.ts';
@@ -29,6 +30,14 @@ export type GateClassifierResult = {
  stopReason?:string;
  errorMessage?:string;
  explicitModel?:boolean;
+ /** #308: the HTTP status of a failed call, when the transport saw one. */
+ status?:number;
+ /** #308: the provider's Retry-After hint in milliseconds, when it sent one. */
+ retryAfterMs?:number;
+ /** #308: the error class after the provider's taxonomy and retries (set by the transport). */
+ errorKind?:ProviderErrorKind;
+ /** #308: attempts the transport made for this request, first included. */
+ attempts?:number;
 };
 /** Injectable classifier seam. Tests supply offline mocks; live runs use the
  * installed Pi SDK (`modelRegistry.classify`). `maxInputTokens`, when set, is
@@ -37,7 +46,12 @@ export type GateClassifierResult = {
 export type GateClassifier = ((
  context:{ state:Record<string,unknown>; questions:Record<string,GateQuestion> },
  options?:{ signal?:AbortSignal },
-)=>Promise<GateClassifierResult>) & { maxInputTokens?:number };
+)=>Promise<GateClassifierResult>) & {
+ maxInputTokens?:number;
+ /** #308: the budgeted, retrying, paced transport behind a project classifier.
+  * Batch planners build `BudgetedRequest`s for it directly. */
+ transport?:JevTransport;
+};
 
 export type GateUsage = {
  input:number; output:number; totalTokens:number;
@@ -510,7 +524,7 @@ export function resolveClassifierModel(registry:any, modelDef:{provider:string;i
  * `{base}/v1/systemone` and returns the same `GateClassifierResult` shape, so
  * preflight/postflight callers are unchanged. Never includes the key in any
  * message (R5). */
-export function createTypesafeClassifier(gw: ResolvedJevGateway, fetchImpl: typeof fetch = fetch): GateClassifier {
+export function createTypesafeClassifier(gw: ResolvedJevGateway, fetchImpl: typeof fetch = fetch, clock: Clock = systemClock): GateClassifier {
  return async (context, options) => {
   // System One's wire type for a yes/no question is `noul`; Pi's transport
   // makes the same rewrite (and maps `noul` answers back to `bool`).
@@ -525,11 +539,21 @@ export function createTypesafeClassifier(gw: ResolvedJevGateway, fetchImpl: type
   if (!res.ok) {
    let detail = '';
    try { detail = (await res.text()).split(gw.key).join('[redacted]').replace(/\s+/g, ' ').trim().slice(0, 300); } catch { /* no body */ }
-   return { provider: 'typesafe', model: gw.model, errorMessage: `TypeSafe Jev HTTP ${res.status}${detail ? `: ${detail}` : ''}` };
+   const retryAfterMs = parseRetryAfter(res.headers?.get?.('retry-after') ?? null, clock);
+   return { provider: 'typesafe', model: gw.model, status: res.status, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}), errorMessage: `TypeSafe Jev HTTP ${res.status}${detail ? `: ${detail}` : ''}` };
   }
   const json:any = await res.json();
   return { provider: 'typesafe', model: gw.model, answers: typesafeAnswers(json?.answers), usage: typesafeUsage(json?.usage), stopReason: 'stop' };
  };
+}
+
+/** #308: a Retry-After header (delta seconds or an HTTP date) in milliseconds; undefined when absent or unreadable. */
+export function parseRetryAfter(value:string|null, clock:Clock = systemClock):number|undefined {
+ if (value === null || value.trim() === '') return undefined;
+ const trimmed = value.trim();
+ if (/^\d+(\.\d+)?$/.test(trimmed)) return Math.round(Number(trimmed) * 1000);
+ const at = Date.parse(trimmed);
+ return Number.isFinite(at) ? Math.max(0, at - clock.now()) : undefined;
 }
 
 /** Map System One answers to GateAnswer: `noul` becomes `bool` with its
@@ -556,22 +580,46 @@ export function typesafeUsage(raw:any):any {
  * resolved `pi` gateway uses the Pi registry classifier; `http` uses the
  * direct TypeSafe client. When no key resolves, the Pi path with `DEFAULT_JEV`
  * is kept exactly as today. */
-export type JevClassifierDeps = { gateway?: GatewayDeps; fetch?: typeof fetch; pi?: typeof createPiClassifier };
+export type JevClassifierDeps = { gateway?: GatewayDeps; fetch?: typeof fetch; pi?: typeof createPiClassifier; clock?: Clock; random?: () => number; limits?: unknown };
+
+/**
+ * #308: put a raw classifier behind the provider's budgeted transport. The
+ * returned classifier measures every request against the provider's budget
+ * and throws BudgetViolation for one that does not fit, before any network
+ * call; failures come back with `errorKind` after retries and pacing.
+ */
+export function budgetedClassifier(raw: GateClassifier, provider: string, model: string|undefined, capabilities: JevProviderCapabilities, deps: { clock?: Clock; random?: () => number } = {}): GateClassifier {
+ const transport = createJevTransport(raw, { provider, model, capabilities, maxInputTokens: raw.maxInputTokens, clock: deps.clock, random: deps.random });
+ const classify: GateClassifier = async (context, options) => {
+  const request = budgetRequest(context, transport.budget);
+  if (!request) throw new BudgetViolation(`a ${provider} request of ${measureRequest(context)} characters exceeds the budget of ${transport.budget.maxChars}; build it with budgetRequest and split it first`);
+  return transport.send(request, options);
+ };
+ classify.maxInputTokens = transport.budget.maxInputTokens;
+ classify.transport = transport;
+ if ((raw as any).explicitModel !== undefined) (classify as any).explicitModel = (raw as any).explicitModel;
+ return classify;
+}
 
 export async function createJevClassifier(
  provider: JevProvider = 'auto',
  deps: JevClassifierDeps = {},
-): Promise<{ classify: GateClassifier; gateway: 'openrouter'|'typesafe'; model: string }> {
+): Promise<{ classify: GateClassifier; gateway: 'openrouter'|'typesafe'; model: string; capabilities: JevProviderCapabilities }> {
  const gw = resolveJevGateway(provider, deps.gateway);
+ const overrides = validateCapabilityOverrides(deps.limits);
+ const wrap = (raw: GateClassifier, kind: 'openrouter'|'typesafe', model: string) => {
+  const capabilities = applyCapabilityOverrides(GATEWAYS[kind].jev, overrides);
+  return { classify: budgetedClassifier(raw, kind, model, capabilities, deps), gateway: kind, model, capabilities };
+ };
  if (!gw) {
-  const classify = await (deps.pi ?? createPiClassifier)({ provider: DEFAULT_JEV.provider, id: DEFAULT_JEV.id });
-  return { classify, gateway: 'openrouter', model: DEFAULT_JEV.id };
+  const raw = await (deps.pi ?? createPiClassifier)({ provider: DEFAULT_JEV.provider, id: DEFAULT_JEV.id });
+  return wrap(raw, 'openrouter', DEFAULT_JEV.id);
  }
  if (gw.transport === 'pi') {
-  const classify = await (deps.pi ?? createPiClassifier)({ provider: 'openrouter', id: gw.model });
-  return { classify, gateway: 'openrouter', model: gw.model };
+  const raw = await (deps.pi ?? createPiClassifier)({ provider: 'openrouter', id: gw.model });
+  return wrap(raw, 'openrouter', gw.model);
  }
- return { classify: createTypesafeClassifier(gw, deps.fetch), gateway: 'typesafe', model: gw.model };
+ return wrap(createTypesafeClassifier(gw, deps.fetch, deps.clock), 'typesafe', gw.model);
 }
 
 /** All project commands use this factory so Jev routing cannot bypass the
@@ -579,7 +627,7 @@ export async function createJevClassifier(
 export async function createProjectJevClassifier(cwd:string, deps:JevClassifierDeps = {}) {
  const provider = readProjectJevProvider(cwd);
  const policy = deps.gateway?.policy === undefined ? readDataPolicy(cwd) : deps.gateway.policy;
- return createJevClassifier(provider, { ...deps, gateway: { ...deps.gateway, policy } });
+ return createJevClassifier(provider, { ...deps, gateway: { ...deps.gateway, policy }, limits: deps.limits ?? readProjectJevLimits(cwd) });
 }
 
 /** Read the project's Jev provider. An absent file/setting defaults to auto;
@@ -590,6 +638,13 @@ export function readProjectJevProvider(cwd:string):JevProvider {
  const raw=JSON.parse(readFileSync(path,'utf8'));
  const value=raw?.jev?.provider;
  return value === undefined ? 'auto' : validateJevProvider(value);
+}
+
+/** #308: the project's `jev.limits` overrides (raw; validated by createJevClassifier). */
+export function readProjectJevLimits(cwd:string):unknown {
+ const path=join(cwd,'delivery.config.json');
+ if (!existsSync(path)) return undefined;
+ return JSON.parse(readFileSync(path,'utf8'))?.jev?.limits;
 }
 
 export type SpawnResult = { status:number|null; stdout?:string; stderr?:string; error?:Error };

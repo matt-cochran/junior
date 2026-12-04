@@ -684,4 +684,9 @@ When records are not named `0001-title.md`, set `adr.filePattern` in
 `^ADR-(?<number>\d+[a-z]?)-(?<slug>.+)\.md$`; the `number` group supplies the
 ADR id. If a folder has Markdown files but none match the pattern, `adr lint` and
 `adr check` report a `discovery` object and `adr check` exits 2 (inconclusive)
-rather than silently checking nothing. See `docs/adr-support.md` and ADR 0018.
+rather than silently checking nothing. An inconclusive result whose reason
+begins `PROVIDER_ERROR:` means Jev calls failed after retries (rate limits,
+5xx); those cells are `error`, not verdicts. Tell the human and re-run later
+(answered cells are cached); do not treat it as a pass. `junior doctor` shows
+the provider's limits under `gateways.jev.limits`. See `docs/adr-support.md`
+and ADR 0018.

@@ -1357,10 +1357,10 @@ test('an implementation check with --no-exclude judges generated files too', asy
   assert.equal(latest(root).findings.length, 2);
 });
 
-test('a check of a very large change says to narrow it with junior adr scope', async () => {
+test('#308: a check of a very large change prints its call count, token, cost and ETA estimate before judging', async () => {
   const root = seed(test);
   const {err} = await largeCheck(root, {git: fakeGit(manyFiles(2000))}, ['--no-prefilter']);
-  assert.match(err, /junior adr scope --adr <ADR-id>/);
+  assert.match(err, /ADR check plan: \d+ calls? to injected \(~[\d,]+ input tokens, ~\$[\d.]+\); paced at 4 in flight, \d+ms apart; ETA ~/);
 });
 
 test('an implementation check with --whole-change leaves generated files out of the diff', async (t) => {

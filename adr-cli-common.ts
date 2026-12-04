@@ -56,3 +56,8 @@ export function latestPath(root: string): string {
   return join(root, '.delivery', 'adr-check', 'latest.json');
 }
 
+
+/** #308: where the ADR check keeps judgements of unchanged units between runs. */
+export function judgementCachePath(root: string): string {
+  return join(root, '.delivery', 'adr-check', 'judgements.json');
+}

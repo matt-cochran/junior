@@ -10,6 +10,7 @@ import { readLocalCatalog, type ModelPrice } from './models.ts';
 import { loadModelConfig, type ModelConfig } from './roster.ts';
 import { modelUpdates, readCachedCatalog } from './model-updates.ts';
 import { GATEWAY_KINDS, GATEWAYS, validateJevProvider, resolveGatewayKey, resolveJevGateway, type GatewayKind, type JevProvider } from './gateway.ts';
+import { applyCapabilityOverrides, describeCapabilities, validateCapabilityOverrides } from './jev-transport.ts';
 import { agentDir, compareSemver, checkPi, exists, loadDefaults, readText, SUPPORTED_NODE_MIN, DEFAULT_PROVIDER, PI_PACKAGE, TESTED_PI_VERSION, type SetupDeps } from './setup-env.ts';
 import { inspectSkill, skillMessageLines, type SkillReadiness } from './setup-skill.ts';
 import type { InitResult } from './setup-init.ts';
@@ -222,6 +223,9 @@ export type JevGatewayStatus = {
  routes?:Record<string, GatewayKind|null>;
  endpoint?:string;
  transport?:'pi'|'http';
+ /** #308: the resolved provider's request budget, pacing, retry policy and
+  * error taxonomy, after the project's `jev.limits` overrides. */
+ limits?:Record<string, unknown>;
  /** Present only when an explicit provider lacks its key or the configured
   * value is invalid. The message never contains a key value (ADR-0006 R5). */
  error?:string;
@@ -274,6 +278,13 @@ function readJevProvider(cwd:string, deps:SetupDeps):unknown {
  return value === undefined ? 'auto' : value;
 }
 
+/** #308: `jev.limits` from project config (validated by the caller). */
+function readJevLimits(cwd:string, deps:SetupDeps):unknown {
+ const path=join(cwd,'delivery.config.json');
+ if (!exists(deps,path)) return undefined;
+ return JSON.parse(readText(deps,path))?.jev?.limits;
+}
+
 /** Report each gateway kind's configuration and source, plus the resolved Jev
  * provider. Key values are never copied into the report (ADR-0006 R5). Every
  * gateway is advisory: this never changes Pi execution readiness. */
@@ -296,8 +307,11 @@ export function inspectGateways(cwd:string, deps:SetupDeps = {}):GatewaysResult 
  try {
   provider=validateJevProvider(readJevProvider(cwd, deps));
   const resolved=resolveJevGateway(provider, {...gatewayDeps, policy:readDataPolicy(cwd)});
+  // Without a key the Pi classifier falls back to OpenRouter's Jev, so its limits apply.
+  const limitsKind=resolved?.kind ?? 'openrouter';
+  const limits=describeCapabilities(applyCapabilityOverrides(GATEWAYS[limitsKind].jev, validateCapabilityOverrides(readJevLimits(cwd, deps))), limitsKind);
   return { kinds, jev:{ provider, resolved:resolved?.kind ?? null, routes:routes(resolved?.kind ?? null),
-   ...(resolved ? { endpoint:`${resolved.baseUrl}/v1/systemone`, transport:resolved.transport } : {}) }, litellm };
+   ...(resolved ? { endpoint:`${resolved.baseUrl}/v1/systemone`, transport:resolved.transport } : {}), limits }, litellm };
  } catch (err) {
   return { kinds, jev:{ provider, resolved:null, routes:routes(null), error:err instanceof Error ? err.message : String(err) }, litellm };
  }

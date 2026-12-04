@@ -24,7 +24,7 @@
 
 import fs from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { analyze, type AnalysisInput } from './matrix-analyze.ts';
+import { analyze, errorCounts, type AnalysisInput } from './matrix-analyze.ts';
 import {
   CROSSMATRIX_WRITE_SCHEMA_VERSION,
   requestIdFor,
@@ -793,6 +793,10 @@ export async function adrCheck(options: AdrCheckOptions): Promise<AdrCheckResult
         classify: options.classify,
         deps: { callHop: call, loadHop: load },
       });
+      // #308: a provider error is not an uncertain pair; stop with the counts instead.
+      if (result.errors) {
+        throw new Error(`adr check: ${result.errors.cells} cell${result.errors.cells === 1 ? '' : 's'} for ${adr.id}/${rule.id} have no verdict because the ${result.errors.provider ?? 'Jev'} call failed after retries (${errorCounts(result.errors.byKind)}): ${result.errors.messages[0] ?? ''}`);
+      }
       for (const cell of result.cells) {
         pairs.push({
           adrId: adr.id,
