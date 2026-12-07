@@ -1136,6 +1136,60 @@ function compiledFindings(run: GateRun, prepared: PreparedRules): AdrGateFinding
 }
 
 /** Build the public result, including skipped reasons, advisory notes and discrimination over applicable cells. */
+/** #313: why each ADR was not judged, and advisory notes for non-accepted ADRs in scope. */
+function skipReport(run: GateRun, skippedSet: Set<string>, plan: GatePlan): {skippedReasons: {id: string; reason: string}[]; notes: string[]} {
+  const {opts, allAdrs} = run;
+  const skippedReasons = allAdrs.flatMap((adr) => {
+    if (adr.status !== 'accepted') return [{id: adr.id, reason: `status: ${adr.status}`}];
+    return skippedSet.has(adr.id) ? [{id: adr.id, reason: 'no applies_to matched'}] : [];
+  });
+  const notes = allAdrs
+    .filter((adr) => adr.status !== 'accepted')
+    .filter((adr) => opts.subjects.some((subject) => subjectMatchesAdr(adr, subject, plan.readSource)))
+    .map(statusNote);
+  return {skippedReasons, notes};
+}
+
+/** #276, #310.5: discrimination over applicable cells only. */
+function discriminationOf(run: GateRun, judgement: GateJudgement): NonNullable<AdrGateResult['discrimination']> {
+  const {opts, findings} = run;
+  const notApplicable = judgement.tally.notApplicable;
+  const applicable = Math.max(0, judgement.checked - notApplicable);
+  const uncertain = findings.filter((finding) => finding.verdict === 'uncertain').length;
+  const ratio = applicable === 0 ? 0 : uncertain / applicable;
+  const minCells = opts.config.minDiscriminationCells ?? DEFAULT_MIN_DISCRIMINATION_CELLS;
+  const maxRatio = opts.config.maxUncertainRatio ?? DEFAULT_MAX_UNCERTAIN_RATIO;
+  const decisive = findings.some((finding) => finding.verdict === 'contradicts');
+  const noDiscrimination = applicable > 0 && !decisive && applicable >= minCells && ratio >= maxRatio;
+  return {checked: applicable, uncertain, ratio, noDiscrimination, notApplicable};
+}
+
+function providerErrorSummary(errors: ErrorTally): AdrGateResult['providerErrors'] {
+  if (errors.cells === 0) return undefined;
+  return {
+    cells: errors.cells,
+    byKind: {...errors.byKind},
+    messages: [...errors.messages],
+    ...(errors.provider ? {provider: errors.provider} : {}),
+    ...(errors.model ? {model: errors.model} : {}),
+  };
+}
+
+/** #291, #308, #310.4: every pre-filter's dropped pairs and cells. */
+function prefilteredSummary(plan: GatePlan, config: AdrConfig): AdrGateResult['prefiltered'] {
+  if (plan.prefilter === null && plan.languageFiltered === null && plan.symbolsDropped.pairs === 0) return undefined;
+  const lexical = plan.prefilter ?? {pairs: 0, cells: 0};
+  const language = plan.languageFiltered ?? {pairs: 0, cells: 0};
+  return {
+    pairs: lexical.pairs + language.pairs + plan.symbolsDropped.pairs,
+    cells: lexical.cells + language.cells + plan.symbolsDropped.cells,
+    threshold: plan.prefilter?.threshold ?? config.prefilterCells ?? DEFAULT_PREFILTER_CELLS,
+    ...(plan.prefilter !== null ? {lexical: {pairs: plan.prefilter.pairs, cells: plan.prefilter.cells}} : {}),
+    ...(plan.languageFiltered !== null ? {language: plan.languageFiltered} : {}),
+    ...(plan.symbolsDropped.pairs > 0 ? {symbols: {...plan.symbolsDropped}} : {}),
+  };
+}
+
 function finalizeGate(
   run: GateRun,
   adrs: Adr[],
@@ -1145,36 +1199,20 @@ function finalizeGate(
   errors: ErrorTally,
   excluded: string[],
 ): AdrGateResult {
-  const {opts, findings, allAdrs} = run;
+  const {opts, findings} = run;
   const {checked, levels, tally} = judgement;
   for (const id of new Set(findings.map((finding) => finding.adrId))) skippedSet.delete(id);
-  const statusSkipped = allAdrs.filter((adr) => adr.status !== 'accepted');
-  const skippedReasons = allAdrs.flatMap((adr) =>
-    adr.status !== 'accepted'
-      ? [{id: adr.id, reason: `status: ${adr.status}`}]
-      : skippedSet.has(adr.id)
-        ? [{id: adr.id, reason: 'no applies_to matched'}]
-        : []);
-  const notes = statusSkipped
-    .filter((adr) => opts.subjects.some((subject) => subjectMatchesAdr(adr, subject, plan.readSource)))
-    .map(statusNote);
+  const {skippedReasons, notes} = skipReport(run, skippedSet, plan);
 
   // ADR 0018 R9: an implementation check that judged nothing because every
   // accepted ADR was skipped is inconclusive, not clean.
   const skippedInconclusive = checked === 0 && errors.cells === 0 && skippedSet.size > 0;
   // #310.5: only conforms, contradicts and uncertain cells discriminate; a
   // not_applicable cell says nothing about either side of the question.
-  const applicable = Math.max(0, checked - tally.notApplicable);
-  const uncertain = findings.filter((finding) => finding.verdict === 'uncertain').length;
-  const ratio = applicable === 0 ? 0 : uncertain / applicable;
-  const minCells = opts.config.minDiscriminationCells ?? DEFAULT_MIN_DISCRIMINATION_CELLS;
+  const discrimination = discriminationOf(run, judgement);
+  const {checked: applicable, uncertain, ratio, noDiscrimination} = discrimination;
   const maxRatio = opts.config.maxUncertainRatio ?? DEFAULT_MAX_UNCERTAIN_RATIO;
-  const decisive = findings.some((finding) => finding.verdict === 'contradicts');
-  const noDiscrimination = applicable > 0 && !decisive && applicable >= minCells && ratio >= maxRatio;
-  const discrimination = {checked: applicable, uncertain, ratio, noDiscrimination, notApplicable: tally.notApplicable};
-  const providerErrors = errors.cells > 0
-    ? {cells: errors.cells, byKind: {...errors.byKind}, messages: [...errors.messages], ...(errors.provider ? {provider: errors.provider} : {}), ...(errors.model ? {model: errors.model} : {})}
-    : undefined;
+  const providerErrors = providerErrorSummary(errors);
   // #308: a provider error leaves cells without a verdict, so the run cannot pass.
   const inconclusive = skippedInconclusive || noDiscrimination || providerErrors !== undefined;
   const inconclusiveReason = providerErrors
@@ -1183,16 +1221,7 @@ function finalizeGate(
       ? noDiscriminationReason(applicable, uncertain, ratio, maxRatio)
       : inconclusiveReasonFor(adrs, skippedSet, skippedInconclusive);
   const stats = opts.classify?.transport?.stats();
-  const prefiltered = plan.prefilter !== null || plan.languageFiltered !== null || plan.symbolsDropped.pairs > 0
-    ? {
-        pairs: (plan.prefilter?.pairs ?? 0) + (plan.languageFiltered?.pairs ?? 0) + plan.symbolsDropped.pairs,
-        cells: (plan.prefilter?.cells ?? 0) + (plan.languageFiltered?.cells ?? 0) + plan.symbolsDropped.cells,
-        threshold: plan.prefilter?.threshold ?? opts.config.prefilterCells ?? DEFAULT_PREFILTER_CELLS,
-        ...(plan.prefilter !== null ? {lexical: {pairs: plan.prefilter.pairs, cells: plan.prefilter.cells}} : {}),
-        ...(plan.languageFiltered !== null ? {language: plan.languageFiltered} : {}),
-        ...(plan.symbolsDropped.pairs > 0 ? {symbols: {...plan.symbolsDropped}} : {}),
-      }
-    : undefined;
+  const prefiltered = prefilteredSummary(plan, opts.config);
 
   return {
     gate: opts.config.gate,
