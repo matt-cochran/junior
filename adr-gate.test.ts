@@ -415,7 +415,7 @@ test('#291: a rule-level override clears the gate for a target it never saw', as
   const {root, adrs, config} = seed(t);
   recordRuleDecision(
     root,
-    {adrId: 'ADR-0001', ruleId: 'R1', adrHash: '', covered: []},
+    {adrId: 'ADR-0001', ruleId: 'R1', adrHash: '', covered: [{verdict: 'contradicts'}]},
     {by: 'reviewer', decision: 'override', rationale: 'accepted', stage: 'design', deliverable: 'D1'},
   );
   const result = await run(

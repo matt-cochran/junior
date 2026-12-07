@@ -40,7 +40,15 @@ function overriddenSince(cwd: string, finding: AdrGateFinding, clock: Clock): bo
   try {
     const decision = activeDecision(
       readLedger(cwd),
-      { adrId: finding.adrId, ruleId: finding.ruleId, target: finding.target, deliverable: finding.deliverable },
+      {
+        adrId: finding.adrId,
+        ruleId: finding.ruleId,
+        target: finding.target,
+        deliverable: finding.deliverable,
+        stage: finding.stage,
+        verdict: finding.verdict,
+        subject: finding.subject,
+      },
       { now: clock.date(), adrHash: finding.adrHash },
     );
     return decision?.decision === 'override';
