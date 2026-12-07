@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, rmdirSync } from 'node:fs';
 import { warmStart, type WarmStartResult } from './warm-start.ts';
 import type { AdmissionWait } from './admission.ts';
-import { resolve, join } from 'node:path';
+import { resolve, join, dirname } from 'node:path';
 import type { PolicyEvent } from './policy-events.ts';
 import { loadHopContext } from './hop-context.ts';
-import { resolveIsolation, sourceDirty, createDetachedWorktree, worktreeWriteRemediation, isWorktreeOf, acquireLock, ensureLocalExcludes, validateIsolationSetup, provisionIsolationSetup, configuredIsolationSetup, type IsolationMode, type LockHandle, type IsolationSetup } from './isolation.ts';
+import { resolveIsolation, sourceDirty, createDetachedWorktree, worktreeWriteRemediation, isWorktreeOf, acquireLock, ensureLocalExcludes, validateIsolationSetup, provisionIsolationSetup, configuredIsolationSetup, ownedFileLockKeys, otherKindLockConflict, type IsolationMode, type LockHandle, type IsolationSetup } from './isolation.ts';
 import { resolveExecutionSettings, RuntimeHeartbeat, type ExecutionSettings } from './runtime.ts';
 import { loadModelConfig, rosterChoiceCriteria, findProfile } from './roster.ts';
 import type { ModelConfig } from './roster.ts';
@@ -453,24 +453,51 @@ function provisionWorktree(state:RunState, c:PreflightCtx):any {
  return undefined;
 }
 
+/** Release every lock this run acquired so a refused start cannot leak one. */
+function releaseRunLocks(state:RunState):void {
+ for (const lock of state.locks) lock.release();
+ state.locks.length=0;
+}
+
+/** Remove a partial run directory (and its now-empty per-deliverable parent)
+ * after a start is refused before the worker ran. */
+function removePartialRunDir(dir:string):void {
+ try { rmSync(dir, { recursive:true, force:true }); } catch { /* best effort */ }
+ try { rmdirSync(dirname(dir)); } catch { /* another live run still owns the parent */ }
+}
+
+/** Refuse a start, releasing its locks and removing its partial artifacts. */
+function refuseRunStart(state:RunState, reason:string):any {
+ releaseRunLocks(state);
+ const out=blockedResult(state, `cannot start run: ${reason}`);
+ removePartialRunDir(state.dir);
+ return out;
+}
+
 function acquireRunLocks(state:RunState, c:PreflightCtx):any {
  const {sourceCwd, dir} = state;
- // Acquire advisory locks before any classifier or worker call. A held lock
- // fails fast; every lock we acquire is released in the finally below.
+ // Acquire advisory locks before any classifier or worker call. Isolation
+ // none locks each owned file (sorted, so two overlaps cannot deadlock); a
+ // contract with no owned files keeps the checkout lock. Every failure
+ // releases all locks taken and removes the partial run directory.
  const locks=state.locks;
  const lockDir=join(sourceCwd,'.delivery','locks');
  const lockInfo={ id:c.t.id, artifactDir:dir, sourceCwd, executionCwd:c.executionCwd };
- const checkoutLock=acquireLock(lockDir, `checkout:${c.executionCwd}`, lockInfo, runClock(state));
- if (checkoutLock.error) return blockedResult(state, `cannot start run: ${checkoutLock.error}`);
- locks.push(checkoutLock.handle!);
+ const keys=state.isolation === 'none'
+  ? ownedFileLockKeys(c.t, c.executionCwd)
+  : [`checkout:${c.executionCwd}`];
+ const kind=keys[0].startsWith('file:') ? 'file' : 'checkout';
+ for (const key of keys) {
+  // A checkout lock excludes every file lock in this checkout and vice versa.
+  const conflict=otherKindLockConflict(lockDir, c.executionCwd, kind);
+  if (conflict) return refuseRunStart(state, conflict);
+  const runLock=acquireLock(lockDir, key, lockInfo, runClock(state));
+  if (runLock.error) return refuseRunStart(state, runLock.error);
+  locks.push(runLock.handle!);
+ }
  if (c.resume) {
   const sessionLock=acquireLock(lockDir, sessionLockKey(c.resume), lockInfo, runClock(state));
-  if (sessionLock.error) {
-   // The checkout lock is already held; release it before the early return so
-   // a failed session-lock acquisition cannot leak the checkout lock.
-   for (const l of locks) l.release();
-   return blockedResult(state, `cannot start run: ${sessionLock.error}`);
-  }
+  if (sessionLock.error) return refuseRunStart(state, sessionLock.error);
   locks.push(sessionLock.handle!);
  }
  return undefined;

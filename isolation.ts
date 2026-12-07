@@ -18,6 +18,8 @@ import { runSync, type RunSyncOptions } from './spawn-sync.ts';
 import { createHash } from 'node:crypto';
 import { COMMAND_PLACEMENT_ERROR, decideCommand, type CommandPolicy } from './command-policy.ts';
 import { systemClock, type Clock } from './clock.ts';
+import { readLockHolder, isPidAlive } from './lock-holder.ts';
+import { hostname } from 'node:os';
 
 export type IsolationMode = 'none' | 'worktree';
 
@@ -377,27 +379,125 @@ export function lockPathFor(lockDir: string, key: string): string {
  return join(lockDir, `${hash}.lock`);
 }
 
+/** Normalise an owned path to the lock-key spelling: forward slashes, no
+ * leading `./` and no trailing slash. */
+function normalizeOwnedPath(value: string): string {
+ return value.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+}
+
+/** The contract paths a run owns, from either the contract scope (`scope.owned`)
+ * or the plan-deliverable shape (`owned_files`/`ownedFiles`). */
+function ownedPaths(t: any): string[] {
+ const candidates = [t?.scope?.owned, t?.owned_files, t?.ownedFiles];
+ const out: string[] = [];
+ for (const candidate of candidates) {
+  if (!Array.isArray(candidate)) continue;
+  for (const entry of candidate) {
+   const raw = typeof entry === 'string' ? entry : entry?.path;
+   if (typeof raw !== 'string') continue;
+   const path = normalizeOwnedPath(raw);
+   if (path && !out.includes(path)) out.push(path);
+  }
+ }
+ return out;
+}
+
+/** The lock keys an isolation-none run takes: one file lock per owned path in
+ * sorted order, or the checkout lock when the contract owns no files. */
+export function ownedFileLockKeys(t: any, executionCwd: string): string[] {
+ const paths = ownedPaths(t);
+ if (paths.length === 0) return [`checkout:${executionCwd}`];
+ return [...new Set(paths.map((path) => `file:${executionCwd}:${path}`))].sort();
+}
+
+type LockEntry = { path: string; key: string; raw: string };
+
+/** Read the key and holder payload of one lock file, or null when it is not a
+ * readable Junior lock. */
+function readLockEntry(lockPath: string): LockEntry | null {
+ let raw: string;
+ try { raw = readFileSync(lockPath, 'utf8').trim(); } catch { return null; }
+ try {
+  const value = JSON.parse(raw);
+  if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.key === 'string') {
+   return { path: lockPath, key: value.key, raw };
+  }
+ } catch { /* an unreadable lock is still a held lock */ }
+ return null;
+}
+
+/** Every readable lock in a lock directory, in deterministic path order. */
+function lockEntries(lockDir: string): LockEntry[] {
+ let names: string[];
+ try { names = readdirSync(lockDir); } catch { return []; }
+ return names.filter((name) => name.endsWith('.lock')).sort()
+  .map((name) => readLockEntry(join(lockDir, name)))
+  .filter((entry): entry is LockEntry => entry !== null);
+}
+
+/** The pid of a same-host holder that is no longer running, or null when the
+ * lock is live, foreign, malformed or legacy. A lock written before hostnames
+ * were recorded is treated as local so an upgrade reclaims its own stale lock. */
+function staleHolderPid(lockPath: string): number | null {
+ const holder = readLockHolder(lockPath);
+ if (!holder || holder.pid === undefined) return null;
+ if (holder.hostname !== undefined && holder.hostname !== hostname()) return null;
+ return isPidAlive(holder.pid) ? null : holder.pid;
+}
+
+/** Remove a stale lock and report the reclamation on stderr. */
+function reclaimStaleLock(lockPath: string): boolean {
+ const pid = staleHolderPid(lockPath);
+ if (pid === null) return false;
+ try { rmSync(lockPath, { force: true }); } catch { return false; }
+ process.stderr.write(`reclaimed stale lock ${lockPath} (pid ${pid} not running)\n`);
+ return true;
+}
+
+/** The held-lock diagnostic: names the lock, its key (an owned file for file
+ * locks) and the recorded holder. */
+function heldLockError(lockPath: string, key: string, raw: string): string {
+ return `lock already held: ${lockPath}\nkey: ${key}${raw ? `\nholder: ${raw}` : ''}\nIf that run is no longer active, inspect and remove it manually: rm ${lockPath}`;
+}
+
+/** Refuse when a lock of the other kind already excludes this checkout. A run
+ * holding the checkout lock blocks every file lock and vice versa. Stale
+ * locks are reclaimed before they can block the start. */
+export function otherKindLockConflict(lockDir: string, executionCwd: string, kind: 'checkout' | 'file'): string | undefined {
+ const matches = lockEntries(lockDir).filter((entry) => kind === 'file'
+  ? entry.key === `checkout:${executionCwd}`
+  : entry.key.startsWith(`file:${executionCwd}:`));
+ for (const entry of matches) {
+  if (reclaimStaleLock(entry.path)) continue;
+  return heldLockError(entry.path, entry.key, entry.raw);
+ }
+ return undefined;
+}
+
 /** Atomically acquire a lock. A held lock is reported with its holder and a
- * manual removal hint; it is never auto-deleted. */
+ * manual removal hint. A lock left by a dead same-host holder is reclaimed
+ * once and reported on stderr, then acquisition is retried. */
 export function acquireLock(lockDir: string, key: string, info: Record<string, unknown> = {}, clock: Clock = systemClock): { handle?: LockHandle; error?: string; lockPath: string } {
  const lockPath = lockPathFor(lockDir, key);
  try { mkdirSync(lockDir, { recursive: true }); } catch (e: any) { return { error: `could not create lock directory ${lockDir}: ${e?.message || e}`, lockPath }; }
- const payload = JSON.stringify({ key, pid: process.pid, startedAt: clock.iso(), ...info }, null, 2) + '\n';
- try {
-  writeFileSync(lockPath, payload, { flag: 'wx' });
- } catch (e: any) {
-  if (e?.code === 'EEXIST') {
+ const payload = JSON.stringify({ key, pid: process.pid, hostname: hostname(), startedAt: clock.iso(), ...info }, null, 2) + '\n';
+ for (let attempt = 0; attempt < 3; attempt++) {
+  try {
+   writeFileSync(lockPath, payload, { flag: 'wx' });
+   let released = false;
+   const handle: LockHandle = { path: lockPath, key, release: () => {
+    if (released) return;
+    released = true;
+    try { rmSync(lockPath, { force: true }); } catch { /* best effort; a leftover lock is reported next run */ }
+   } };
+   return { handle, lockPath };
+  } catch (e: any) {
+   if (e?.code !== 'EEXIST') return { error: `could not create lock ${lockPath}: ${e?.message || e}`, lockPath };
+   if (reclaimStaleLock(lockPath)) continue;
    let existing = '';
    try { existing = readFileSync(lockPath, 'utf8').trim(); } catch { /* unreadable lock is still a held lock */ }
-   return { error: `lock already held: ${lockPath}${existing ? `\nholder: ${existing}` : ''}\nIf that run is no longer active, inspect and remove it manually: rm ${lockPath}`, lockPath };
+   return { error: heldLockError(lockPath, key, existing), lockPath };
   }
-  return { error: `could not create lock ${lockPath}: ${e?.message || e}`, lockPath };
  }
- let released = false;
- const handle: LockHandle = { path: lockPath, key, release: () => {
-  if (released) return;
-  released = true;
-  try { rmSync(lockPath, { force: true }); } catch { /* best effort; a leftover lock is reported next run */ }
- } };
- return { handle, lockPath };
+ return { error: `could not acquire lock ${lockPath}: it kept changing while being reclaimed`, lockPath };
 }
