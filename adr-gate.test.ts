@@ -94,6 +94,12 @@ function fakeClassifier(byItem: Record<string, Answer> = {}, fallback: Answer = 
         };
       }
     }
+    // #318: a relevance (yes/no) question gets a valid "yes"; an option outside the scale is a malformed answer.
+    for (const [id, question] of Object.entries(questions)) {
+      const options = Object.keys(question.criteria ?? {});
+      const current = answers[id] as {choice?: string} | undefined;
+      if (options.includes('yes') && current && !options.includes(current.choice ?? '')) answers[id] = {type: 'choice', choice: 'yes', confidence: 0.95};
+    }
     return {answers};
   };
   return {classify, calls};

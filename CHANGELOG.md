@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-07
+
+### Fixed
+
+- `adr check` no longer reports unscored cells as uncertain (#318). The classifier call can succeed but leave a question unanswered: no answer, an unknown option, or no confidence. That question is now a `malformed` error cell, so the run is inconclusive and names the provider error. Before, it was an uncertain cell with an empty probability, and a design check full of those stopped with NO_DISCRIMINATION.
+- An ADR the design-stage relevance pre-filter judged unrelated is now listed with the reason `relevance pre-filter: judged unrelated to the work item`, not `no applies_to matched` (#318).
+
 ## [0.24.0] - 2026-12-07
 
 0.24.0 includes everything planned for 0.23.0, which was never released on its own,

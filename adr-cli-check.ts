@@ -475,7 +475,7 @@ function slimFinding(finding: {id: string} & AdrGateFinding): Record<string, unk
  * latest.json under its original id, but slims the unscored (null-probability)
  * ones, so a large run does not write tens of megabytes of repeated rule text.
  */
-function compactDocument(
+export function compactDocument(
   document: {stage: CheckStage; at: string; gate: AdrGateResult; findings: ({id: string} & AdrGateFinding)[]},
 ): Record<string, unknown> | null {
   if (!document.gate.discrimination?.noDiscrimination) return null;

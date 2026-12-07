@@ -975,6 +975,8 @@ interface GatePlan {
   estimate: GateEstimate | undefined;
   readSource: (path: string) => string | null;
   prepared: PreparedRules;
+  /** #318: ADRs the file-less relevance pre-filter judged unrelated to a subject. */
+  irrelevant: Set<string>;
 }
 
 interface GateJudgement {
@@ -1087,7 +1089,8 @@ async function planGate(run: GateRun, adrs: Adr[], gateSubjects: GateSubject[], 
     decomposed: decomposedPairs,
     ...(estimate ? {estimate} : {}),
   });
-  return {plans, work, prefilter, languageFiltered, symbolsDropped, retrieved, cells, unitCells, decomposedPairs, estimate, readSource, prepared};
+  const irrelevant = new Set([...irrelevantFor.values()].flatMap((ids) => [...ids]));
+  return {plans, work, prefilter, languageFiltered, symbolsDropped, retrieved, cells, unitCells, decomposedPairs, estimate, readSource, prepared, irrelevant};
 }
 
 /** Judge every planned rule, keeping findings in plan order. */
@@ -1143,7 +1146,9 @@ function skipReport(run: GateRun, skippedSet: Set<string>, plan: GatePlan): {ski
   const {opts, allAdrs} = run;
   const skippedReasons = allAdrs.flatMap((adr) => {
     if (adr.status !== 'accepted') return [{id: adr.id, reason: `status: ${adr.status}`}];
-    return skippedSet.has(adr.id) ? [{id: adr.id, reason: 'no applies_to matched'}] : [];
+    if (!skippedSet.has(adr.id)) return [];
+    // #318: say when the relevance pre-filter, not the applies_to scope, dropped it.
+    return [{id: adr.id, reason: plan.irrelevant.has(adr.id) ? 'relevance pre-filter: judged unrelated to the work item' : 'no applies_to matched'}];
   });
   const notes = allAdrs
     .filter((adr) => adr.status !== 'accepted')
