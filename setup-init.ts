@@ -13,6 +13,7 @@ export type InitOptions = SkillInitOptions & { agentInstructions?:boolean };
 import { doctor, summarizeInstall } from './setup-doctor.ts';
 import { installStoreDenyRules } from './harness.ts';
 import { runSync } from './spawn-sync.ts';
+import { LOCAL_CONFIG_FILE, PROJECT_CONFIG_FILE, configWritePath } from './project-config.ts';
 
 export type MatrixOutcome = {
  /** True only when this run created `.crossmatrix/` through `crossmatrix-mcp init`. */
@@ -74,7 +75,7 @@ function exampleTask(cwd:string, execPath:string):any {
  * `.delivery/` is always excluded because it is runtime-owned output. */
 function generatedExcludePatterns(skill:SkillResult, created:string[]):string[] {
  const patterns=['/.delivery/'];
- if (created.includes('delivery.config.json')) patterns.push('/delivery.config.json');
+ if (created.includes(LOCAL_CONFIG_FILE)) patterns.push(`/${LOCAL_CONFIG_FILE}`);
  if (created.includes('tasks/example-task.json')) patterns.push('/tasks/example-task.json');
  if (skill.scope === 'project') {
   for (const action of skill.actions) {
@@ -120,19 +121,31 @@ type TestedPi={ name:string; version:string };
 function seedProjectFiles(deps:SetupDeps, opts:InitOptions, cwd:string, write:(p:string,d:string)=>void, mkdir:(p:string)=>void, tested:TestedPi):{ created:string[]; preserved:string[]; piPin:InitResult['piPin'] } {
  const created:string[]=[];
  const preserved:string[]=[];
- const defaultsPath=join(cwd,'delivery.config.json');
+ const defaultsPath=join(cwd,PROJECT_CONFIG_FILE);
+ const localPath=join(cwd,LOCAL_CONFIG_FILE);
+ const projectExists=exists(deps,defaultsPath);
+ const localExists=exists(deps,localPath);
  let piPin:InitResult['piPin'];
- if (exists(deps,defaultsPath)) {
-  preserved.push('delivery.config.json');
+ if (projectExists) {
+  preserved.push(PROJECT_CONFIG_FILE);
   // `junior update` moves a consumer to the Pi this Junior is tested with: a
   // project pin older than the built-in tested version (written by an older
   // init) is raised; a newer pin is a deliberate choice and is left alone.
-  if (opts.command === 'update') piPin=refreshProjectPiPin(deps, defaultsPath, tested.version, write);
+  if (opts.command === 'update') {
+   const pinPath=configWritePath(cwd,'pi');
+   if (exists(deps,pinPath)) piPin=refreshProjectPiPin(deps, pinPath, tested.version, write);
+  }
  } else {
-  const config:any={ provider:DEFAULT_PROVIDER, model:DEFAULT_MODEL };
-  if (tested) config.pi={ name:tested.name, testedVersion:tested.version };
-  write(defaultsPath, JSON.stringify(config,null,2)+'\n');
-  created.push('delivery.config.json');
+  write(defaultsPath, '{}\n');
+  created.push(PROJECT_CONFIG_FILE);
+ }
+ if (localExists) {
+  preserved.push(LOCAL_CONFIG_FILE);
+ } else if (!projectExists) {
+  const personal:any={ provider:DEFAULT_PROVIDER, model:DEFAULT_MODEL };
+  if (tested) personal.pi={ name:tested.name, testedVersion:tested.version };
+  write(localPath, JSON.stringify(personal,null,2)+'\n');
+  created.push(LOCAL_CONFIG_FILE);
  }
 
  const examplePath=join(cwd,'tasks','example-task.json');

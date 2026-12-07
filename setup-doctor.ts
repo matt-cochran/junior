@@ -19,6 +19,8 @@ import { inspectAgentInstructions } from './agent-instructions.ts';
 import { readDataPolicy } from './data-policy.ts';
 import { DEFAULT_MACHINE_CONFIG, admissionSnapshot, resolveMachineConfig, type AdmissionSnapshot } from './admission.ts';
 import type { Clock } from './clock.ts';
+import { readProjectConfig, type ConfigFileError, type ConfigSource } from './project-config.ts';
+import { runSync } from './spawn-sync.ts';
 
 export type CredentialCheck = { provider:string; present:boolean; sources:string[]; providers:string[] };
 
@@ -355,6 +357,35 @@ export type DoctorResult = {
  remediation:string[];
 };
 
+
+const WORKTREE_CONFIG_WARNING='git worktree has no delivery.config.json; adr.exclude and gate settings from the main checkout do not apply here';
+
+export type DoctorConfig = {
+  paths:{ project:string; local:string };
+  present:{ project:boolean; local:boolean };
+  errors:ConfigFileError[];
+  sources:Record<string, ConfigSource>;
+  adr:Record<string, ConfigSource>;
+};
+
+/** Read the layered config through the seam for doctor's config section. */
+function inspectDoctorConfig(cwd:string):DoctorConfig {
+  const project=readProjectConfig(cwd);
+  const adr=Object.fromEntries(
+    Object.entries(project.sources).filter(([key])=>key === 'adr' || key.startsWith('adr.')),
+  );
+  return { paths:project.paths, present:project.present, errors:project.errors, sources:project.sources, adr };
+}
+
+/** True in a linked worktree whose main checkout owns the project config. */
+function isLinkedWorktree(cwd:string):boolean {
+  const gitDir=runSync('git',['rev-parse','--git-dir'],{cwd});
+  if (gitDir.status !== 0) return false;
+  const commonDir=runSync('git',['rev-parse','--git-common-dir'],{cwd});
+  if (commonDir.status !== 0) return false;
+  return gitDir.stdout.trim() !== commonDir.stdout.trim();
+}
+
 const BLOCKED_PROBE_WARNING='Pi version probe was blocked by the host (EPERM); Pi execution readiness is unverified and doctor is degraded.';
 
 const slowMountWarning=(cwd:string,fstype:string,mountPoint:string):string=>
@@ -667,6 +698,8 @@ export function doctor(deps:DoctorDeps = {}, opts:{harness?:string} = {}):Doctor
 
  const warnings:string[]=[];
  if (pi.probeBlocked) warnings.push(BLOCKED_PROBE_WARNING);
+ const config=inspectDoctorConfig(cwd);
+ if (!config.present.project && isLinkedWorktree(cwd)) warnings.push(WORKTREE_CONFIG_WARNING);
  collectProjectWarnings(deps,cwd,provider,warnings,remediation);
  collectModelWarnings(model,warnings);
  const admission=inspectAdmission(deps,cwd);
@@ -704,7 +737,7 @@ export function doctor(deps:DoctorDeps = {}, opts:{harness?:string} = {}):Doctor
  remediation.push(...skillLines);
  const ok=checks.every((c)=>c.ok) && policyOk;
  const verdict:DoctorVerdict=ok ? (pi.probeBlocked ? 'degraded' : 'ready') : 'failed';
- return { command:'doctor', ok, verdict, exitCode:verdict === 'failed' ? 1 : 0, degraded:verdict === 'degraded', warnings, admission:admission.snapshot, node:{version,supported,minimum:SUPPORTED_NODE_MIN}, pi, credentials, model, skill, companions, companionSkills, integrations, integrationsReady:integrations.ready, retention, readiness, gateways, checks, remediation };
+ return { command:'doctor', ok, verdict, exitCode:verdict === 'failed' ? 1 : 0, degraded:verdict === 'degraded', warnings, admission:admission.snapshot, node:{version,supported,minimum:SUPPORTED_NODE_MIN}, pi, credentials, model, skill, companions, companionSkills, integrations, integrationsReady:integrations.ready, retention, readiness, gateways, config, checks, remediation };
 }
 
 export type InitInstallAttempt = { attempted:boolean; ok:boolean };

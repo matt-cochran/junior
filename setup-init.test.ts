@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { init, parseInitOptions } from './setup-init.ts';
 import { renderAgentInstructions } from './agent-instructions.ts';
-import { INSTALL_TIMEOUT_MS, PI_PACKAGE, TESTED_PI_VERSION } from './setup-env.ts';
+import { DEFAULT_PROVIDER, INSTALL_TIMEOUT_MS, PI_PACKAGE, TESTED_PI_VERSION } from './setup-env.ts';
 
 type ExecCall = { command: string; args: string[]; options: any };
 
@@ -217,4 +218,54 @@ test('a conflicting instruction file is reported in the init instructions', () =
   writeFileSync(join(f.cwd, 'CLAUDE.md'), '<junior>\none\n</junior>\n<junior>\ntwo\n</junior>\n');
   const r = init(f.deps, { ...f.opts, install: false, target: 'claude' });
   assert.ok(r.instructions.includes('CLAUDE.md: duplicate <junior> tags at lines 1, 4; fix them by hand, then rerun junior update'));
+});
+
+
+// --- layered project configuration (#311) ----------------------------------
+
+const readLocal = (cwd: string) => JSON.parse(readFileSync(join(cwd, 'delivery.local.json'), 'utf8'));
+
+function gitFixture() {
+  const f = fixture(TESTED_PI_VERSION);
+  spawnSync('git', ['init', '-q'], { cwd: f.cwd });
+  return f;
+}
+
+test('init writes a new project personal provider to delivery.local.json', () => {
+  const f = fixture(TESTED_PI_VERSION);
+  init(f.deps, { ...f.opts, install: false });
+  assert.equal(readLocal(f.cwd).provider, DEFAULT_PROVIDER);
+});
+
+test('init keeps personal keys out of a new project delivery.config.json', () => {
+  const f = fixture(TESTED_PI_VERSION);
+  init(f.deps, { ...f.opts, install: false });
+  assert.equal(readConfig(f.cwd).provider, undefined);
+});
+
+test('init excludes the generated delivery.local.json from a new project', () => {
+  const f = gitFixture();
+  const result = init(f.deps, { ...f.opts, install: false });
+  assert.ok(result.excluded.includes('/delivery.local.json'));
+});
+
+test('init does not exclude the team delivery.config.json of a new project', () => {
+  const f = gitFixture();
+  const result = init(f.deps, { ...f.opts, install: false });
+  assert.equal(result.excluded.includes('/delivery.config.json'), false);
+});
+
+test('init leaves an existing delivery.config.json byte-identical', () => {
+  const f = fixture(TESTED_PI_VERSION);
+  const original = JSON.stringify({ provider: 'openrouter', model: 'custom', adr: { dir: 'docs/adr' } }, null, 2) + '\n';
+  writeFileSync(join(f.cwd, 'delivery.config.json'), original);
+  init(f.deps, { ...f.opts, install: false });
+  assert.equal(readFileSync(join(f.cwd, 'delivery.config.json'), 'utf8'), original);
+});
+
+test('init does not create a local overlay in an existing project that has none', () => {
+  const f = fixture(TESTED_PI_VERSION);
+  writeFileSync(join(f.cwd, 'delivery.config.json'), JSON.stringify({ provider: 'openrouter', model: 'x' }));
+  init(f.deps, { ...f.opts, install: false });
+  assert.equal(existsSync(join(f.cwd, 'delivery.local.json')), false);
 });
