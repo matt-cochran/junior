@@ -1,0 +1,74 @@
+{
+ "id": "L-STRUCT",
+ "deliverable": "Implement .cpm-planner/plans/junior-0.23.0/contract.md lines 169-181 (L-STRUCT) completely and to production grade: Behaviour-preserving decomposition that closes the remaining StructureOS failures: adr-cli.ts split by subcommand into adr-cli-check.ts and adr-cli-scope.ts (no longer a god-file failure); createJevTransport, matrix-analyze analyze and routing-config parseArgs under the length and nesting limits; pi-guard.ts complexity risk cleared. No exported name or CLI output changes",
+ "cwd": "/home/mc/working/junior",
+ "workflow": "test_first",
+ "acceptance": [
+  "adr-cli.ts keeps dispatch and help and re-exports its previous exports; adr check and adr scope live in adr-cli-check.ts and adr-cli-scope.ts",
+  "createJevTransport and matrix-analyze analyze are under 100 lines; routing-config parseArgs nesting is at most 6; pi-guard's most complex function is split",
+  "Every existing test of the touched modules passes unchanged",
+  "routing-config reads through readProjectConfig and its setter writes with configWritePath"
+ ],
+ "constraints": [
+  "Only modify adr-cli.ts, adr-cli-check.ts, adr-cli-scope.ts, jev-transport.ts, matrix-analyze.ts, routing-config.ts, pi-guard.ts",
+  "Work only inside the current working directory; no commits or pushes; no nested workers",
+  "Do not edit registration files you do not own (package.json, package-lock.json, scripts/build.mjs, junior.ts, CHANGELOG.md, README.md, docs/**); if your change needs registering there, say so in your final message instead",
+  "The specification is .cpm-planner/plans/junior-0.23.0/contract.md lines 169-181; section 0 (lines 6-19) applies to every lane; the project-config.ts seam is already landed and must be used, not re-created",
+  "Production-grade: no TODOs, stubs or placeholders; keep existing behaviour for anything the spec does not change",
+  "Every new or changed test is an atomic scenario with a declarative name and exactly one behavioural assertion against a public outcome",
+  "Any time logic reads the injected clock (clock.ts); never Date.now(), new Date() or global timers in production code",
+  "No function you write or touch may exceed 100 lines, 7 parameters or nesting depth 6",
+  "Do not run the full npm test suite; run only this contract's checks and any single test file you add",
+  "No new dependencies; no network calls in tests"
+ ],
+ "checks": [
+  {
+   "command": "node",
+   "args": [
+    "--env-file=test.env",
+    "--test",
+    "adr-cli.test.ts",
+    "matrix-analyze.test.ts",
+    "routing-config.test.ts",
+    "pi-guard.test.ts",
+    "gateway.test.ts"
+   ]
+  }
+ ],
+ "scope": {
+  "owned": [
+   "adr-cli.ts",
+   "adr-cli-check.ts",
+   "adr-cli-scope.ts",
+   "jev-transport.ts",
+   "matrix-analyze.ts",
+   "routing-config.ts",
+   "pi-guard.ts"
+  ]
+ },
+ "isolation": "worktree",
+ "jev": {
+  "mode": "shadow"
+ },
+ "modelProfile": "general",
+ "execution": {
+  "deadlineMs": 5400000
+ },
+ "context": [
+  {
+   "path": ".cpm-planner/plans/junior-0.23.0/contract.md",
+   "start": 1,
+   "end": 19
+  },
+  {
+   "path": ".cpm-planner/plans/junior-0.23.0/contract.md",
+   "start": 169,
+   "end": 181
+  },
+  {
+   "path": "project-config.ts",
+   "start": 1,
+   "end": 130
+  }
+ ]
+}

@@ -17,7 +17,7 @@ Issues: #305 #306 #307 #308 #310 #311 #312 #313, plus the StructureOS gate failu
   `configWritePath(root, key)`, `PERSONAL_CONFIG_KEYS`, `PROJECT_CONFIG_FILE`, `LOCAL_CONFIG_FILE`.
   Use it; do not re-create it.
 
-## 1. L-DEC: decision scoping and revoke (#312) — adr-ledger.ts, adr-ledger.test.ts, adr-cli-decide.ts
+## 1. L-DEC: decision scoping and revoke (#312) — adr-ledger.ts, adr-ledger.test.ts, adr-cli-decide.ts, adr-cli.test.ts
 
 Today a non-standing decision whose `deliverable` is unset matches every later check (`activeDecision`
 compares `undefined === undefined`), at any stage and for any verdict.
@@ -124,9 +124,9 @@ adr-change.ts, adr-change.test.ts, setup-init.ts, setup-init.test.ts, setup-doct
 
 **L-CFG-READERS** — roster.ts, data-policy.ts, matrix-defaults.ts, model-cli.ts, land.ts,
 plan-junior.ts, setup-env.ts, admission.ts, codemap.ts, compact-prs.ts, review-queue.ts, tickets.ts,
-worker-contract.ts, worker-outcome.ts: every `delivery.config.json` read goes through the seam; each
+worker-contract.ts, worker-outcome.ts, config-readers.test.ts: every `delivery.config.json` read goes through the seam; each
 keeps its current error behaviour (a reader that refused malformed JSON still refuses, using
-`errors`). `model-cli` writers use `configWritePath`. A test per module proves a value set only in
+`errors`). `model-cli` writers use `configWritePath`. A test per module in config-readers.test.ts proves a value set only in
 `delivery.local.json` takes effect.
 
 Other lanes migrate the readers in their own files: L-HOP `configuredHop`, L-JEV

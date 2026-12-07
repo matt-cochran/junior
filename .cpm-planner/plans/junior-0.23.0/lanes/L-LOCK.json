@@ -1,0 +1,73 @@
+{
+ "id": "L-LOCK",
+ "deliverable": "Implement .cpm-planner/plans/junior-0.23.0/contract.md lines 135-147 (L-LOCK) completely and to production grade: #306: concurrent isolation-none handoffs with disjoint owned_files run together (the lock is scoped to owned files, an overlap still refuses and names the holder); a failed start removes its lock and partial run directory; a lock whose holder pid is dead is reclaimed",
+ "cwd": "/home/mc/working/junior",
+ "workflow": "test_first",
+ "acceptance": [
+  "Two isolation-none runs with disjoint owned files in one checkout both acquire their locks",
+  "Overlapping owned files refuse with the file and holder named",
+  "A checkout lock and a file lock in the same checkout exclude each other",
+  "A lock whose holder pid is not running is reclaimed with a stderr notice",
+  "A run that fails before its worker starts leaves no lock and no partial run directory"
+ ],
+ "constraints": [
+  "Only modify isolation.ts, isolation.test.ts, lock-holder.ts, worker-preflight.ts",
+  "Work only inside the current working directory; no commits or pushes; no nested workers",
+  "Do not edit registration files you do not own (package.json, package-lock.json, scripts/build.mjs, junior.ts, CHANGELOG.md, README.md, docs/**); if your change needs registering there, say so in your final message instead",
+  "The specification is .cpm-planner/plans/junior-0.23.0/contract.md lines 135-147; section 0 (lines 6-19) applies to every lane; the project-config.ts seam is already landed and must be used, not re-created",
+  "Production-grade: no TODOs, stubs or placeholders; keep existing behaviour for anything the spec does not change",
+  "Every new or changed test is an atomic scenario with a declarative name and exactly one behavioural assertion against a public outcome",
+  "Any time logic reads the injected clock (clock.ts); never Date.now(), new Date() or global timers in production code",
+  "No function you write or touch may exceed 100 lines, 7 parameters or nesting depth 6",
+  "Do not run the full npm test suite; run only this contract's checks and any single test file you add",
+  "No new dependencies; no network calls in tests"
+ ],
+ "checks": [
+  {
+   "command": "node",
+   "args": [
+    "--env-file=test.env",
+    "--test",
+    "isolation.test.ts"
+   ]
+  }
+ ],
+ "scope": {
+  "owned": [
+   "isolation.ts",
+   "isolation.test.ts",
+   "lock-holder.ts",
+   "worker-preflight.ts"
+  ]
+ },
+ "isolation": "worktree",
+ "jev": {
+  "mode": "shadow"
+ },
+ "modelProfile": "general",
+ "execution": {
+  "deadlineMs": 5400000
+ },
+ "context": [
+  {
+   "path": ".cpm-planner/plans/junior-0.23.0/contract.md",
+   "start": 1,
+   "end": 19
+  },
+  {
+   "path": ".cpm-planner/plans/junior-0.23.0/contract.md",
+   "start": 135,
+   "end": 147
+  },
+  {
+   "path": "worker-preflight.ts",
+   "start": 455,
+   "end": 480
+  },
+  {
+   "path": "isolation.ts",
+   "start": 370,
+   "end": 405
+  }
+ ]
+}

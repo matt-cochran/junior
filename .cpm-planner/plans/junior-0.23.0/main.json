@@ -45,7 +45,8 @@
       "owned_files": [
         "adr-ledger.ts",
         "adr-ledger.test.ts",
-        "adr-cli-decide.ts"
+        "adr-cli-decide.ts",
+        "adr-cli.test.ts"
       ],
       "prerequisites": [
         {
@@ -66,7 +67,7 @@
           "#312"
         ],
         "artifact": "#312: a non-standing override clears only the check, stage and verdict it was recorded for; a decision recorded for uncertain never clears contradicts; `adr decide --revoke` appends a revocation that activeDecision honours; old ledger entries without a check id stay readable but stop matching later checks (or match by a documented rule)",
-        "verify": "node --env-file=test.env --test adr-ledger.test.ts"
+        "verify": "node --env-file=test.env --test adr-ledger.test.ts adr-cli.test.ts"
       }
     },
     {
@@ -183,7 +184,8 @@
         "review-queue.ts",
         "tickets.ts",
         "worker-contract.ts",
-        "worker-outcome.ts"
+        "worker-outcome.ts",
+        "config-readers.test.ts"
       ],
       "prerequisites": [
         {
@@ -204,7 +206,7 @@
           "#311"
         ],
         "artifact": "Every delivery.config.json reader in these files goes through readProjectConfig, so a value in delivery.local.json takes effect everywhere; settings writers (model-cli writeApproved and others named by the contract) write to the file the contract assigns; behaviour with only delivery.config.json present is unchanged",
-        "verify": "focused tests of each touched module (roster, data-policy, matrix-defaults, model-cli, land, plan-junior, admission, codemap, compact-prs, review-queue, tickets, worker-contract)"
+        "verify": "node --env-file=test.env --test config-readers.test.ts roster.test.ts data-policy.test.ts matrix-defaults.test.ts model-cli.test.ts land.test.ts plan-junior.test.ts admission.test.ts codemap.test.ts compact-prs.test.ts review-queue.test.ts tickets.test.ts worker-contract.test.ts worker-outcome.test.ts"
       }
     },
     {
