@@ -1,4 +1,5 @@
 {
+  "jev": {"provider": "typesafe"},
   "provider": "openrouter",
   "model": "deepseek/deepseek-v4.1-flash",
   "pi": {

@@ -263,7 +263,8 @@ test('loadModelConfig reads a project config from disk', () => {
 
 test('delivery.config.json keeps provider, model, pi and gains models', () => {
   const raw = JSON.parse(readFileSync(new URL('./delivery.config.json', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(raw).sort(), ['model', 'models', 'pi', 'provider']);
+  assert.deepEqual(Object.keys(raw).sort(), ['jev', 'model', 'models', 'pi', 'provider']);
+  assert.deepEqual(raw.jev, {provider: 'typesafe'});
 });
 
 test('delivery.config.json sets models.routing to auto', () => {
