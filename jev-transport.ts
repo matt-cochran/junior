@@ -160,25 +160,35 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * Wrap a raw classifier (one network call per invocation) into a transport
- * with the provider's budget, retries, pacing and concurrency bound.
- */
-export function createJevTransport(raw: GateClassifier, options: TransportOptions): JevTransport {
-  const capabilities = options.capabilities;
-  const clock = options.clock ?? systemClock;
-  const random = options.random ?? Math.random;
-  const maxInputTokens = Math.min(capabilities.maxInputTokens, options.maxInputTokens ?? Number.POSITIVE_INFINITY);
-  const budget = budgetFor(capabilities, options.provider, maxInputTokens);
-  const stats: TransportStats = { requests: 0, attempts: 0, retries: 0, failedAttempts: {}, failed: {}, waitedMs: 0 };
+interface TransportPacer {
+  inFlight: number;
+  waiters: (() => void)[];
+  nextStartAt: number;
+  pausedUntil: number;
+  interval: number;
+}
 
-  // Concurrency bound: a FIFO of waiters for a free slot.
-  let inFlight = 0;
-  const waiters: (() => void)[] = [];
-  // Pacing: the earliest start of the next attempt; a rate limit pushes every request back.
-  let nextStartAt = 0;
-  let pausedUntil = 0;
-  let interval = capabilities.minIntervalMs;
+interface TransportState {
+  raw: GateClassifier;
+  options: TransportOptions;
+  capabilities: JevProviderCapabilities;
+  clock: Clock;
+  random: () => number;
+  budget: RequestBudget;
+  stats: TransportStats;
+  pacer: TransportPacer;
+  wait: (ms: number, signal?: AbortSignal) => Promise<void>;
+  acquire: (signal?: AbortSignal) => Promise<void>;
+  release: () => void;
+}
+
+/** A FIFO concurrency bound plus paced request starts for one transport. */
+function createPacing(
+  capabilities: JevProviderCapabilities,
+  clock: Clock,
+  stats: TransportStats,
+): Pick<TransportState, 'pacer' | 'wait' | 'acquire' | 'release'> {
+  const pacer: TransportPacer = { inFlight: 0, waiters: [], nextStartAt: 0, pausedUntil: 0, interval: capabilities.minIntervalMs };
 
   const wait = async (ms: number, signal?: AbortSignal) => {
     if (ms <= 0) return;
@@ -186,14 +196,20 @@ export function createJevTransport(raw: GateClassifier, options: TransportOption
     await clock.sleep(ms, signal);
   };
 
+  const release = () => {
+    pacer.inFlight -= 1;
+    const next = pacer.waiters.shift();
+    if (next) next();
+  };
+
   const acquire = async (signal?: AbortSignal) => {
-    if (inFlight >= capabilities.maxConcurrency) {
-      await new Promise<void>((resolve) => waiters.push(resolve));
+    if (pacer.inFlight >= capabilities.maxConcurrency) {
+      await new Promise<void>((resolve) => pacer.waiters.push(resolve));
     }
-    inFlight += 1;
+    pacer.inFlight += 1;
     const now = clock.now();
-    const start = Math.max(now, nextStartAt, pausedUntil);
-    nextStartAt = start + interval;
+    const start = Math.max(now, pacer.nextStartAt, pacer.pausedUntil);
+    pacer.nextStartAt = start + pacer.interval;
     try {
       await wait(start - now, signal);
     } catch (error) {
@@ -201,82 +217,109 @@ export function createJevTransport(raw: GateClassifier, options: TransportOption
       throw error;
     }
   };
-  const release = () => {
-    inFlight -= 1;
-    const next = waiters.shift();
-    if (next) next();
-  };
 
-  const attemptOnce = async (request: BudgetedRequest, signal?: AbortSignal): Promise<GateClassifierResult> => {
-    const controller = new AbortController();
-    const onAbort = () => controller.abort(signal?.reason);
-    signal?.addEventListener('abort', onAbort, { once: true });
-    const timer = clock.setTimeout(() => controller.abort(new Error(`Jev call timed out after ${capabilities.requestTimeoutMs}ms`)), capabilities.requestTimeoutMs);
+  return { pacer, wait, acquire, release };
+}
+
+/** One bounded HTTP attempt, with the caller's abort signal bridged to the request timeout. */
+async function attemptOnce(state: TransportState, request: BudgetedRequest, signal?: AbortSignal): Promise<GateClassifierResult> {
+  const { capabilities, clock, options, raw } = state;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener('abort', onAbort, { once: true });
+  const timer = clock.setTimeout(() => controller.abort(new Error(`Jev call timed out after ${capabilities.requestTimeoutMs}ms`)), capabilities.requestTimeoutMs);
+  try {
+    const timeout = new Promise<GateClassifierResult>((resolve) => {
+      controller.signal.addEventListener('abort', () => resolve({
+        provider: options.provider,
+        model: options.model,
+        errorMessage: messageOf(controller.signal.reason ?? 'Jev call aborted'),
+      }), { once: true });
+    });
+    return await Promise.race([raw(request.context, { signal: controller.signal }), timeout]);
+  } catch (error) {
+    return { provider: options.provider, model: options.model, errorMessage: messageOf(error) };
+  } finally {
+    clock.clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+/** Send one measured request through retries, backoff, pacing and the concurrency bound. */
+async function transportSend(
+  state: TransportState,
+  request: BudgetedRequest,
+  sendOptions: { signal?: AbortSignal } = {},
+): Promise<TransportResult> {
+  const { budget, capabilities, clock, stats, pacer, wait, acquire, release } = state;
+  assertWithinBudget(request, budget);
+  stats.requests += 1;
+  const signal = sendOptions.signal;
+  let attempts = 0;
+  for (;;) {
+    await acquire(signal);
+    let result: GateClassifierResult;
     try {
-      const timeout = new Promise<GateClassifierResult>((resolve) => {
-        controller.signal.addEventListener('abort', () => resolve({
-          provider: options.provider,
-          model: options.model,
-          errorMessage: messageOf(controller.signal.reason ?? 'Jev call aborted'),
-        }), { once: true });
-      });
-      return await Promise.race([raw(request.context, { signal: controller.signal }), timeout]);
-    } catch (error) {
-      return { provider: options.provider, model: options.model, errorMessage: messageOf(error) };
+      attempts += 1;
+      stats.attempts += 1;
+      result = await attemptOnce(state, request, signal);
     } finally {
-      clock.clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
+      release();
     }
-  };
+    if (signal?.aborted) return { ...result, errorKind: 'transient', attempts, errorMessage: result.errorMessage ?? 'aborted' };
+    // A result already read by an inner transport (it retried) is final here.
+    const inner = result.errorKind;
+    const kind = inner ?? classifyProviderError(result, capabilities);
+    if (kind === null) {
+      // Recover the configured pace slowly after a rate limit.
+      pacer.interval = Math.max(capabilities.minIntervalMs, Math.floor(pacer.interval * 0.9));
+      return { ...result, attempts };
+    }
+    stats.failedAttempts[kind] = (stats.failedAttempts[kind] ?? 0) + 1;
+    const limit = kind === 'malformed' ? Math.min(MALFORMED_ATTEMPTS, capabilities.maxAttempts) : capabilities.maxAttempts;
+    if (inner !== undefined || !RETRYABLE.has(kind) || attempts >= limit) {
+      stats.failed[kind] = (stats.failed[kind] ?? 0) + 1;
+      return {
+        ...result,
+        errorKind: kind,
+        attempts: inner !== undefined ? Math.max(attempts, result.attempts ?? 1) : attempts,
+        errorMessage: result.errorMessage ?? (kind === 'malformed' ? 'classifier returned no answers' : kind),
+      };
+    }
+    stats.retries += 1;
+    let delay = backoffDelay(attempts, capabilities, state.random);
+    if (kind === 'rate_limited') {
+      const hinted = typeof result.retryAfterMs === 'number' && result.retryAfterMs >= 0
+        ? Math.min(result.retryAfterMs, capabilities.maxRetryAfterMs)
+        : undefined;
+      if (hinted !== undefined) delay = Math.max(delay, hinted);
+      // Every request waits out a rate limit, and the pace slows until calls succeed again.
+      pacer.pausedUntil = Math.max(pacer.pausedUntil, clock.now() + delay);
+      pacer.interval = Math.min(capabilities.backoffMaxMs, Math.max(pacer.interval * 2, capabilities.minIntervalMs, 250));
+    }
+    await wait(delay, signal);
+  }
+}
 
-  const send = async (request: BudgetedRequest, sendOptions: { signal?: AbortSignal } = {}): Promise<TransportResult> => {
-    assertWithinBudget(request, budget);
-    stats.requests += 1;
-    const signal = sendOptions.signal;
-    let attempts = 0;
-    for (;;) {
-      await acquire(signal);
-      let result: GateClassifierResult;
-      try {
-        attempts += 1;
-        stats.attempts += 1;
-        result = await attemptOnce(request, signal);
-      } finally {
-        release();
-      }
-      if (signal?.aborted) return { ...result, errorKind: 'transient', attempts, errorMessage: result.errorMessage ?? 'aborted' };
-      // A result already read by an inner transport (it retried) is final here.
-      const inner = result.errorKind;
-      const kind = inner ?? classifyProviderError(result, capabilities);
-      if (kind === null) {
-        // Recover the configured pace slowly after a rate limit.
-        interval = Math.max(capabilities.minIntervalMs, Math.floor(interval * 0.9));
-        return { ...result, attempts };
-      }
-      stats.failedAttempts[kind] = (stats.failedAttempts[kind] ?? 0) + 1;
-      const limit = kind === 'malformed' ? Math.min(MALFORMED_ATTEMPTS, capabilities.maxAttempts) : capabilities.maxAttempts;
-      if (inner !== undefined || !RETRYABLE.has(kind) || attempts >= limit) {
-        stats.failed[kind] = (stats.failed[kind] ?? 0) + 1;
-        return {
-          ...result,
-          errorKind: kind,
-          attempts: inner !== undefined ? Math.max(attempts, result.attempts ?? 1) : attempts,
-          errorMessage: result.errorMessage ?? (kind === 'malformed' ? 'classifier returned no answers' : kind),
-        };
-      }
-      stats.retries += 1;
-      let delay = backoffDelay(attempts, capabilities, random);
-      if (kind === 'rate_limited') {
-        const hinted = typeof result.retryAfterMs === 'number' && result.retryAfterMs >= 0
-          ? Math.min(result.retryAfterMs, capabilities.maxRetryAfterMs)
-          : undefined;
-        if (hinted !== undefined) delay = Math.max(delay, hinted);
-        // Every request waits out a rate limit, and the pace slows until calls succeed again.
-        pausedUntil = Math.max(pausedUntil, clock.now() + delay);
-        interval = Math.min(capabilities.backoffMaxMs, Math.max(interval * 2, capabilities.minIntervalMs, 250));
-      }
-      await wait(delay, signal);
-    }
+/**
+ * Wrap a raw classifier (one network call per invocation) into a transport
+ * with the provider's budget, retries, pacing and concurrency bound.
+ */
+export function createJevTransport(raw: GateClassifier, options: TransportOptions): JevTransport {
+  const capabilities = options.capabilities;
+  const clock = options.clock ?? systemClock;
+  const maxInputTokens = Math.min(capabilities.maxInputTokens, options.maxInputTokens ?? Number.POSITIVE_INFINITY);
+  const budget = budgetFor(capabilities, options.provider, maxInputTokens);
+  const stats: TransportStats = { requests: 0, attempts: 0, retries: 0, failedAttempts: {}, failed: {}, waitedMs: 0 };
+  const state: TransportState = {
+    raw,
+    options,
+    capabilities,
+    clock,
+    random: options.random ?? Math.random,
+    budget,
+    stats,
+    ...createPacing(capabilities, clock, stats),
   };
 
   return {
@@ -284,7 +327,7 @@ export function createJevTransport(raw: GateClassifier, options: TransportOption
     model: options.model,
     capabilities,
     budget,
-    send,
+    send: (request, sendOptions = {}) => transportSend(state, request, sendOptions),
     stats: () => ({ ...stats, failedAttempts: { ...stats.failedAttempts }, failed: { ...stats.failed } }),
   };
 }
