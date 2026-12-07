@@ -9,6 +9,7 @@ import { runSync } from './spawn-sync.ts';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, type Dirent } from 'node:fs';
 import { join } from 'node:path';
 import { systemClock, type Clock } from './clock.ts';
+import { readProjectConfig } from './project-config.ts';
 
 /** `reviewQueue` in delivery.config.json. */
 export interface ReviewQueueConfig {
@@ -80,22 +81,10 @@ export function validateReviewQueueConfig(value: unknown): void {
 
 /** Read and validate the `reviewQueue` block, or `undefined` when it is absent. */
 function readReviewQueueConfig(cwd: string): ReviewQueueConfig | undefined {
-  const path = join(cwd, 'delivery.config.json');
-  let raw: string;
-  try {
-    raw = readFileSync(path, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw error;
-  }
-  let document: unknown;
-  try {
-    document = JSON.parse(raw);
-  } catch (error) {
-    throw Error(`delivery.config.json is not valid JSON: ${message(error)}`);
-  }
-  if (!isRecord(document)) throw Error('delivery.config.json must contain a JSON object');
-  const value = document.reviewQueue;
+  const project = readProjectConfig(cwd);
+  if (project.errors.length > 0) throw Error(project.errors[0].message);
+  if (!project.present.project && !project.present.local) return undefined;
+  const value = project.config.reviewQueue;
   if (value === undefined || value === null) return undefined;
   validateReviewQueueConfig(value);
   return value as ReviewQueueConfig;

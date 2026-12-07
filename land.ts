@@ -19,6 +19,7 @@ import { systemClock, type Clock } from './clock.ts';
 import { checkIdentity, classifyCheck, identityEqual, type CheckIdentityInput } from './evidence-identity.ts';
 import type { EvidenceIdentity } from './worker-receipt.ts';
 import { runSync } from './spawn-sync.ts';
+import { readProjectConfig } from './project-config.ts';
 
 export type LandCheckVerdict = 'reused' | 'stale';
 
@@ -104,15 +105,12 @@ type Resolved = { lane?: LaneInput; error?: string };
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-/** Read `delivery.config.json`; a missing file is an empty config. */
+/** Read the layered project config through the seam; a missing file is an
+ * empty config and a malformed file still refuses with its error. */
 export function readDeliveryConfig(cwd: string): any {
-  const path = join(cwd, 'delivery.config.json');
-  if (!existsSync(path)) return {};
-  let parsed: any;
-  try { parsed = JSON.parse(readFileSync(path, 'utf8')); }
-  catch (e) { throw Error(`delivery.config.json is not valid JSON: ${message(e)}`); }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('delivery.config.json must contain a JSON object');
-  return parsed;
+  const project = readProjectConfig(cwd);
+  if (project.errors.length > 0) throw Error(project.errors[0].message);
+  return project.config;
 }
 
 /** Resolve a lane target to its result.json. A file or artifact directory is

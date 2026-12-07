@@ -13,6 +13,7 @@
 // ---------------------------------------------------------------------------
 
 import fs from 'node:fs';
+import { readProjectConfig } from './project-config.ts';
 import path from 'node:path';
 import { scorePlanContracts, vetPlanEdges, type PlanQualityReport } from './plan-quality.ts';
 import { contractLint } from './contract-lint.ts';
@@ -800,20 +801,18 @@ function registeredTestsIn(cwd: string): string[] | undefined {
 /** Read `plan.repos` (repo name -> absolute checkout) from delivery.config.json.
  * A malformed config fails fast, like package.json. */
 function planReposIn(cwd: string): Record<string, string> | undefined {
-  const configPath = path.join(cwd, 'delivery.config.json');
-  if (!fs.existsSync(configPath)) return undefined;
-  try {
-    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    const repos = isRecord(config.plan) && isRecord(config.plan.repos) ? config.plan.repos : undefined;
-    if (!repos) return undefined;
-    const out: Record<string, string> = {};
-    for (const [name, value] of Object.entries(repos)) {
-      if (typeof value === 'string' && value) out[name] = value;
-    }
-    return out;
-  } catch (error) {
-    throw new Error(`${configPath}: ${error instanceof Error ? error.message : String(error)}`);
+  const project = readProjectConfig(cwd);
+  const syntaxError = project.errors.find((error) => !error.message.includes('must contain a JSON object'));
+  if (syntaxError) throw new Error(`${project.paths.project}: ${syntaxError.message}`);
+  if (!project.present.project && !project.present.local) return undefined;
+  const config = project.config;
+  const repos = isRecord(config.plan) && isRecord(config.plan.repos) ? config.plan.repos : undefined;
+  if (!repos) return undefined;
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(repos)) {
+    if (typeof value === 'string' && value) out[name] = value;
   }
+  return out;
 }
 
 /** Thin CLI shell for `junior plan check|contracts`; prints its own JSON. */
