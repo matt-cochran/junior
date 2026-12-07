@@ -237,10 +237,10 @@ test('init writes a new project personal provider to delivery.local.json', () =>
   assert.equal(readLocal(f.cwd).provider, DEFAULT_PROVIDER);
 });
 
-test('init keeps personal keys out of a new project delivery.config.json', () => {
+test('init writes no team delivery.config.json for a new project', () => {
   const f = fixture(TESTED_PI_VERSION);
   init(f.deps, { ...f.opts, install: false });
-  assert.equal(readConfig(f.cwd).provider, undefined);
+  assert.equal(existsSync(join(f.cwd, 'delivery.config.json')), false);
 });
 
 test('init excludes the generated delivery.local.json from a new project', () => {

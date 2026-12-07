@@ -461,8 +461,10 @@ function slimFinding(finding: {id: string} & AdrGateFinding): Record<string, unk
     confidence: finding.confidence,
     adrHash: finding.adrHash,
     stage: finding.stage,
+    subject: finding.subject,
     ...(finding.deliverable !== undefined ? {deliverable: finding.deliverable} : {}),
     ...(finding.location ? {location: finding.location} : {}),
+    ...(finding.evidence ? {evidence: finding.evidence} : {}),
     cleared: finding.cleared,
   };
 }

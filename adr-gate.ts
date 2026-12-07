@@ -28,7 +28,7 @@ import { languageMismatch, lexicallyRelevant, mustJudge, type MustJudgeReason } 
 import { countLevels, decomposeSubject, locateSymbols, type JudgeUnit, type UnitLevel } from './adr-units.ts';
 import type { ProviderErrorKind } from './gateway.ts';
 import { budgetFor, capabilitiesFor, estimateTokens, type RequestBudget } from './jev-transport.ts';
-import { adrExcludePatterns, excludeMatcher, type AdrConfig, type AdrGate } from './adr-config.ts';
+import { adrExcludePatterns, excludeMatcher, hasGeneratedHeader, type AdrConfig, type AdrGate } from './adr-config.ts';
 import {
   ANY_RULE,
   ANY_TARGET,
@@ -877,7 +877,16 @@ export const DEFAULT_PREFILTER_CELLS = 500;
 
 /** #291: drop subjects whose every file matches an exclude glob (generated, vendored, lock files). */
 function excludeSubjects(opts: RunAdrGateOptions): {kept: GateSubject[]; excluded: string[]} {
-  const isExcluded = excludeMatcher(opts.exclude ?? adrExcludePatterns(opts.config));
+  const matcher = excludeMatcher(opts.exclude ?? adrExcludePatterns(opts.config));
+  // #310.3: a file whose head carries a generator marker is generated output,
+  // excluded like a glob match unless exclusion is off for this run.
+  const read = sourceReader(opts);
+  const generated = (path: string) => {
+    if (matcher.disabled) return false;
+    const source = read(path);
+    return source !== null && hasGeneratedHeader(source);
+  };
+  const isExcluded = (path: string) => matcher(path) || generated(path);
   const kept: GateSubject[] = [];
   const excluded: string[] = [];
   for (const subject of opts.subjects) {

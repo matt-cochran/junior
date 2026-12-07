@@ -92,6 +92,15 @@ function mergeInto(target: Record<string, unknown>, overlay: Record<string, unkn
   return merged;
 }
 
+/**
+ * Merge an already-parsed project document with an already-parsed local overlay
+ * using the same rules as `readProjectConfig`, for callers that read files
+ * through their own injected file system.
+ */
+export function mergeProjectConfig(project: Record<string, unknown> | null, local: Record<string, unknown> | null): Record<string, unknown> {
+  return mergeInto(project ?? {}, local ?? {});
+}
+
 /** Read and merge `delivery.config.json` and `delivery.local.json` under `root`. */
 export function readProjectConfig(root: string): ProjectConfig {
   const paths = { project: join(root, PROJECT_CONFIG_FILE), local: join(root, LOCAL_CONFIG_FILE) };

@@ -19,7 +19,7 @@ import { inspectAgentInstructions } from './agent-instructions.ts';
 import { readDataPolicy } from './data-policy.ts';
 import { DEFAULT_MACHINE_CONFIG, admissionSnapshot, resolveMachineConfig, type AdmissionSnapshot } from './admission.ts';
 import type { Clock } from './clock.ts';
-import { readProjectConfig, type ConfigFileError, type ConfigSource } from './project-config.ts';
+import { LOCAL_CONFIG_FILE, PROJECT_CONFIG_FILE, mergeProjectConfig, readProjectConfig, type ConfigFileError, type ConfigSource } from './project-config.ts';
 import { runSync } from './spawn-sync.ts';
 
 export type CredentialCheck = { provider:string; present:boolean; sources:string[]; providers:string[] };
@@ -197,13 +197,27 @@ function describeModel(config:ModelConfig, catalogIds:string[], prices:Record<st
 
 export type TestedPi = { name:string; version:string; source:'project'|'builtin' };
 
+/** #311: the layered project config read through the injected file system.
+ * A malformed file throws, as the single-file readers did. */
+function layeredConfig(cwd:string, deps:SetupDeps):any {
+ const read=(name:string):Record<string, unknown>|null=>{
+  const path=join(cwd,name);
+  return exists(deps,path) ? JSON.parse(readText(deps,path)) : null;
+ };
+ return mergeProjectConfig(read(PROJECT_CONFIG_FILE), read(LOCAL_CONFIG_FILE));
+}
+
+/** True when either config file exists. */
+function hasProjectConfig(cwd:string, deps:SetupDeps):boolean {
+ return exists(deps,join(cwd,PROJECT_CONFIG_FILE)) || exists(deps,join(cwd,LOCAL_CONFIG_FILE));
+}
+
 /** Resolve the tested Pi version pinned in the project config, falling back to
  * the built-in pin. Used only for doctor pairing/diagnosis; it never installs. */
 export function loadTestedPi(cwd:string, deps:SetupDeps = {}):TestedPi {
- const path=join(cwd,'delivery.config.json');
- if (exists(deps,path)) {
+ if (hasProjectConfig(cwd,deps)) {
   try {
-   const j=JSON.parse(readText(deps,path));
+   const j=layeredConfig(cwd,deps);
    const name=typeof j?.pi?.name==='string' && j.pi.name.trim() ? j.pi.name : PI_PACKAGE;
    const version=typeof j?.pi?.testedVersion==='string' && /^\d+\.\d+\.\d+/.test(j.pi.testedVersion) ? j.pi.testedVersion : null;
    if (version) return {name, version, source:'project'};
@@ -273,18 +287,15 @@ export function inspectLitellm(deps:SetupDeps = {}):LitellmStatus {
 /** Read `jev.provider` from project config. Missing means auto; malformed
  * configuration is reported as an error by inspectGateways. */
 function readJevProvider(cwd:string, deps:SetupDeps):unknown {
- const path=join(cwd,'delivery.config.json');
- if (!exists(deps,path)) return 'auto';
- const j=JSON.parse(readText(deps,path));
- const value=j?.jev?.provider;
+ if (!hasProjectConfig(cwd,deps)) return 'auto';
+ const value=layeredConfig(cwd,deps)?.jev?.provider;
  return value === undefined ? 'auto' : value;
 }
 
 /** #308: `jev.limits` from project config (validated by the caller). */
 function readJevLimits(cwd:string, deps:SetupDeps):unknown {
- const path=join(cwd,'delivery.config.json');
- if (!exists(deps,path)) return undefined;
- return JSON.parse(readText(deps,path))?.jev?.limits;
+ if (!hasProjectConfig(cwd,deps)) return undefined;
+ return layeredConfig(cwd,deps)?.jev?.limits;
 }
 
 /** Report each gateway kind's configuration and source, plus the resolved Jev
@@ -610,7 +621,7 @@ function coldBuildWarning(cwd:string, deps:DoctorDeps, results:string[]):string|
  const builds:number[]=[];
  let warms=false;
  try {
-  const config=readJsonFile(join(cwd,'delivery.config.json'));
+  const config=readProjectConfig(cwd).config;
   if (warmFromConfigured(config?.isolationSetup)) warms=true;
  } catch { /* an unreadable project config is not a warmFrom setting */ }
  for (const path of results) {
