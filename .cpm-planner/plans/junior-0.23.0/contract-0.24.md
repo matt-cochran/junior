@@ -31,7 +31,7 @@ ADR 0019 decides four mechanisms, applied in this order inside `planGate`:
    - Anything else goes on to the judge.
 3. **Relevance, then conformance.** Below the reverse threshold, each remaining (rule,
    subject) pair first gets a cheap relevance question. Only a confident `no` drops the pair.
-   Forced pairs (cited, path-scoped, on-topic retrieval) are never dropped. `uncertain` now
+   Pairs whose ADR the subject cites are never dropped; path-scoped pairs are the normal case and go through selection (subjects without files keep the ADR-level relevance filter). `uncertain` now
    means an ambiguous applicable case.
 4. **Reverse selection for big changes.** When the remaining pairs exceed `reverseThreshold`
    (default 400), there is one choice question per subject instead: "which of these candidate

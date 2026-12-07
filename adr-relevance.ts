@@ -18,6 +18,8 @@ export interface PairSelection {
 type SelectionMode = 'auto' | 'relevance' | 'reverse' | 'off';
 type Judges = {relevance: RelevanceJudge; reverse: ReverseJudge};
 
+const REVERSE_CONCURRENCY = 4;
+
 export async function selectPairs(
   pairs: readonly GatePair[],
   judges: Judges,
@@ -54,23 +56,32 @@ async function byRelevance(pairs: readonly GatePair[], unforced: readonly GatePa
 async function byReverse(pairs: readonly GatePair[], unforced: readonly GatePair[], judge: ReverseJudge): Promise<PairSelection> {
   const chosen = new Set<string>();
   let failed = 0;
-  for (const group of groupBySubject(unforced)) {
-    const candidateKeys = new Set(group.map(keyOf));
-    try {
-      const answer = await judge(group[0]!.subject, group);
-      if (answer === null) {
-        failed += 1;
-        candidateKeys.forEach((key) => chosen.add(key));
-      } else {
-        for (const key of answer) if (candidateKeys.has(key)) chosen.add(key);
-      }
-    } catch {
-      failed += 1;
-      candidateKeys.forEach((key) => chosen.add(key));
+  const groups = groupBySubject(unforced);
+  let next = 0;
+  // Subjects are independent; a few run side by side (the transport paces requests).
+  const worker = async (): Promise<void> => {
+    while (next < groups.length) {
+      const group = groups[next]!;
+      next += 1;
+      const answer = await reverseAnswer(judge, group);
+      if (answer === null) failed += 1;
+      for (const key of answer ?? group.map(keyOf)) chosen.add(key);
     }
-  }
+  };
+  await Promise.all(Array.from({length: Math.min(REVERSE_CONCURRENCY, groups.length)}, worker));
   const kept = pairs.filter((pair) => pair.forced || chosen.has(keyOf(pair)));
   return {kept, mode: 'reverse', dropped: {irrelevant: 0, reverse: unforced.length - chosen.size}, failed};
+}
+
+/** One subject's chosen candidate keys, or null when the call failed or threw. */
+async function reverseAnswer(judge: ReverseJudge, group: readonly GatePair[]): Promise<string[] | null> {
+  const candidateKeys = new Set(group.map(keyOf));
+  try {
+    const answer = await judge(group[0]!.subject, group);
+    return answer === null ? null : [...answer].filter((key) => candidateKeys.has(key));
+  } catch {
+    return null;
+  }
 }
 
 /** Group pairs by subject target, preserving each group's input order. */

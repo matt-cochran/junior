@@ -100,7 +100,7 @@ ADR itself.
 | Before accepting a design, plan or brief | `junior adr check --stage design --input <file>` |
 | Before filing a ticket | `junior adr check --stage ticket --draft <file>` |
 | Before starting work on a ticket | `junior adr check --stage ticket --ticket <id>` |
-| Before opening a pull request | `junior adr check --stage implementation [--base <ref>] [--result <result.json>] [--whole-change] [--no-exclude] [--no-prefilter] [--no-cache]` |
+| Before opening a pull request | `junior adr check --stage implementation [--base <ref>] [--result <result.json>] [--whole-change] [--no-exclude] [--no-prefilter] [--no-relevance] [--no-cache]` |
 | Across open tickets (read-only report) | `junior adr check-tickets` |
 
 Junior also runs the gate automatically in two places. A prepare brief gates every option, and an option
@@ -303,7 +303,7 @@ Before any conformance question, a check runs three cheaper stages:
    file and lines. With `complete: true`, a file that passes every check conforms without
    a judge call.
 3. **Pair selection.** Each remaining rule/file pair first gets a cheap relevance question.
-   Only a confident *no* drops it, and cited or path-scoped pairs are always kept. Above
+   Only a confident *no* drops it, and a pair whose ADR the change cites is always kept. Above
    `adr.reverseThreshold` pairs (default 400), selection runs per changed file instead,
    over its candidate rules.
 

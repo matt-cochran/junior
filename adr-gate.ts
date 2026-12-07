@@ -1051,7 +1051,9 @@ async function planGate(run: GateRun, adrs: Adr[], gateSubjects: GateSubject[], 
   const ruleSubjects: RuleSubjects[] = [];
   for (const [index, entry] of work.entries()) {
     const adrHash = adrTextHash(entry.adr);
-    const forced = new Set(entry.forced.keys());
+    // ADR 0019 R3: only a cited ADR is exempt from pair selection; a path-scoped
+    // pair is the normal case and still has to touch the rule's concern.
+    const forced = new Set([...entry.forced].filter(([, reason]) => reason === 'cited').map(([target]) => target));
     for (const rule of entry.adr.rules) {
       const subjects = languageScoped(entry, rule, prefilterEnabled, languageDropped);
       if (subjects.length > 0) ruleSubjects.push({adr: entry.adr, rule, adrHash, subjects, forced, adrIndex: index});

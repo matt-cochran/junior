@@ -252,7 +252,7 @@ test('an implementation check without --whole-change keeps one subject per chang
   writeFileSync(join(root, 'src', 'a.ts'), 'export const changedA = true;\n');
   writeFileSync(join(root, 'src', 'b.ts'), 'export const changedB = true;\n');
   const recorder = recordingClassifier('conforms');
-  await runAdrCli(['check', '--stage', 'implementation', '--base', base], {
+  await runAdrCli(['check', '--stage', 'implementation', '--base', base, '--no-relevance'], {
     cwd: root,
     classify: recorder.classify,
     stdout: capture().stdout,

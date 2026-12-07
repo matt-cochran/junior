@@ -367,6 +367,7 @@ async function checkGateStage(
       classify,
       exclude,
       ...(flagSet(argv, '--no-prefilter') ? {prefilter: false} : {}),
+      ...(flagSet(argv, '--no-relevance') ? {relevance: false} : {}),
       progress: progressReporter(deps),
       ...(deps.clock ? {clock: deps.clock} : {}),
       ...(cache ? {cache} : {}),

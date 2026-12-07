@@ -855,7 +855,7 @@ test('#308: an error in one unit and conforming others leaves the file without a
     calls += 1;
     return calls === 1 ? {status: 422, errorMessage: 'TypeSafe Jev HTTP 422: unprocessable'} : base(context, options);
   };
-  const result = await run(root, config, classify, {stage: 'implementation', adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [bigHandlerSubject(root, [])]});
+  const result = await run(root, config, classify, {stage: 'implementation', relevance: false, adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [bigHandlerSubject(root, [])]});
   assert.deepEqual([result.verdicts?.error, result.verdicts?.conforms, result.inconclusive], [1, 0, true]);
 });
 
@@ -884,9 +884,9 @@ test('#308: a second run with the judgement cache sends no request for unchanged
   const store = new Map<string, {choice: string; confidence: number}>();
   const cache = {get: (key: string) => store.get(key), set: (key: string, value: {choice: string; confidence: number}) => { store.set(key, value); }};
   const subject = bigHandlerSubject(root, [5]);
-  await run(root, config, taskRunJudge().classify, {stage: 'implementation', adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [subject], cache});
+  await run(root, config, taskRunJudge().classify, {stage: 'implementation', relevance: false, adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [subject], cache});
   const second = taskRunJudge();
-  const result = await run(root, config, second.classify, {stage: 'implementation', adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [subject], cache});
+  const result = await run(root, config, second.classify, {stage: 'implementation', relevance: false, adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [subject], cache});
   assert.deepEqual([second.sizes.length, result.findings.map((finding) => finding.verdict)], [0, ['contradicts']]);
 });
 
@@ -895,7 +895,7 @@ test('#308: the plan event carries a call, token and ETA estimate before the fir
   const events: GateProgress[] = [];
   const {classify, sizes} = taskRunJudge();
   let callsAtPlan = -1;
-  await run(root, config, classify, {stage: 'implementation', adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [bigHandlerSubject(root, [])], progress: (event) => {
+  await run(root, config, classify, {stage: 'implementation', relevance: false, adrs: adrs.filter((adr) => adr.id === 'ADR-0001'), subjects: [bigHandlerSubject(root, [])], progress: (event) => {
     if (event.phase === 'plan') callsAtPlan = sizes.length;
     events.push(event);
   }});

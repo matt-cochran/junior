@@ -37,7 +37,7 @@ export const ADR_CLI_USAGE = [
   '  init [--dir <dir>] [--record-decision] [--yes]',
   '  check --stage design --input <file> [--json]',
   '  check --stage implementation [--base <ref>] [--result <result.json>] [--whole-change]',
-  '        [--no-exclude] [--no-prefilter] [--no-cache] [--json]',
+  '        [--no-exclude] [--no-prefilter] [--no-relevance] [--no-cache] [--json]',
   '  check --stage ticket (--ticket <id> | --draft <file>) [--json]',
   '  decide <F#> (--override --reason <text> | --amend --adr <ADR-NNNN> | --revise)',
   '         [--standing --expires <date|until-adr-change>] [--by <name>]',
