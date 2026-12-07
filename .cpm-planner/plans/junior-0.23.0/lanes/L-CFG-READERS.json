@@ -1,0 +1,91 @@
+{
+ "id": "L-CFG-READERS",
+ "deliverable": "Implement .cpm-planner/plans/junior-0.23.0/contract.md lines 101-134 (L-CFG-READERS) completely and to production grade: Every delivery.config.json reader in these files goes through readProjectConfig, so a value in delivery.local.json takes effect everywhere; settings writers (model-cli writeApproved and others named by the contract) write to the file the contract assigns; behaviour with only delivery.config.json present is unchanged",
+ "cwd": "/home/mc/working/junior",
+ "workflow": "test_first",
+ "acceptance": [
+  "Every delivery.config.json reader in the owned modules goes through readProjectConfig",
+  "A value set only in delivery.local.json takes effect in each migrated module",
+  "A reader that refused malformed JSON before still refuses it",
+  "model-cli writes personal keys with configWritePath"
+ ],
+ "constraints": [
+  "Only modify roster.ts, data-policy.ts, matrix-defaults.ts, model-cli.ts, land.ts, plan-junior.ts, setup-env.ts, admission.ts, codemap.ts, compact-prs.ts, review-queue.ts, tickets.ts, worker-contract.ts, worker-outcome.ts, config-readers.test.ts",
+  "Work only inside the current working directory; no commits or pushes; no nested workers",
+  "Do not edit registration files you do not own (package.json, package-lock.json, scripts/build.mjs, junior.ts, CHANGELOG.md, README.md, docs/**); if your change needs registering there, say so in your final message instead",
+  "The specification is .cpm-planner/plans/junior-0.23.0/contract.md lines 101-134; section 0 (lines 6-19) applies to every lane; the project-config.ts seam is already landed and must be used, not re-created",
+  "Production-grade: no TODOs, stubs or placeholders; keep existing behaviour for anything the spec does not change",
+  "Every new or changed test is an atomic scenario with a declarative name and exactly one behavioural assertion against a public outcome",
+  "Any time logic reads the injected clock (clock.ts); never Date.now(), new Date() or global timers in production code",
+  "No function you write or touch may exceed 100 lines, 7 parameters or nesting depth 6",
+  "Do not run the full npm test suite; run only this contract's checks and any single test file you add",
+  "No new dependencies; no network calls in tests"
+ ],
+ "checks": [
+  {
+   "command": "node",
+   "args": [
+    "--env-file=test.env",
+    "--test",
+    "config-readers.test.ts",
+    "roster.test.ts",
+    "data-policy.test.ts",
+    "matrix-defaults.test.ts",
+    "model-cli.test.ts",
+    "land.test.ts",
+    "plan-junior.test.ts",
+    "admission.test.ts",
+    "codemap.test.ts",
+    "compact-prs.test.ts",
+    "review-queue.test.ts",
+    "tickets.test.ts",
+    "worker-contract.test.ts",
+    "worker-outcome.test.ts"
+   ]
+  }
+ ],
+ "scope": {
+  "owned": [
+   "roster.ts",
+   "data-policy.ts",
+   "matrix-defaults.ts",
+   "model-cli.ts",
+   "land.ts",
+   "plan-junior.ts",
+   "setup-env.ts",
+   "admission.ts",
+   "codemap.ts",
+   "compact-prs.ts",
+   "review-queue.ts",
+   "tickets.ts",
+   "worker-contract.ts",
+   "worker-outcome.ts",
+   "config-readers.test.ts"
+  ]
+ },
+ "isolation": "worktree",
+ "jev": {
+  "mode": "shadow"
+ },
+ "modelProfile": "general",
+ "execution": {
+  "deadlineMs": 5400000
+ },
+ "context": [
+  {
+   "path": ".cpm-planner/plans/junior-0.23.0/contract.md",
+   "start": 1,
+   "end": 19
+  },
+  {
+   "path": ".cpm-planner/plans/junior-0.23.0/contract.md",
+   "start": 101,
+   "end": 134
+  },
+  {
+   "path": "project-config.ts",
+   "start": 1,
+   "end": 130
+  }
+ ]
+}

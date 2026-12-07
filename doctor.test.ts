@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { mkdirSync, writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { inspectIntegrations, TOOL_REPOS } from './installer.ts';
 import { checkPi, doctor as productionDoctor, summarizeInstall } from './setup.ts';
 import { createManualClock } from './clock.ts';
@@ -513,4 +514,52 @@ test('A cold-build warning does not change doctor readiness', () => {
   for (const stamp of [1, 2, 3]) writeRun(cwd, 'ready-cold', stamp, coldBuild(90_000));
   const d = doctor({ ...deps, admission: admissionView() } as any);
   assert.equal(d.ok, true);
+});
+
+
+// --- layered project configuration (#311) ----------------------------------
+
+function doctorOffline(cwd: string) {
+  return doctor({
+    cwd,
+    env: { PATH: '', HOME: cwd, PROCESSOR_ARCHITECTURE: 'x64' },
+    toolsRoot: tmp('junior-doc-config-tools-'),
+  } as any);
+}
+
+test('Doctor reports the delivery.local.json path in its config section', () => {
+  const cwd = tmp('junior-doc-config-');
+  assert.equal(doctorOffline(cwd).config.paths.local, join(cwd, 'delivery.local.json'));
+});
+
+test('Doctor reports that a present delivery.local.json exists', () => {
+  const cwd = tmp('junior-doc-config-');
+  writeFileSync(join(cwd, 'delivery.local.json'), '{}');
+  assert.equal(doctorOffline(cwd).config.present.local, true);
+});
+
+test('Doctor reports a malformed overlay file in the config errors', () => {
+  const cwd = tmp('junior-doc-config-');
+  writeFileSync(join(cwd, 'delivery.local.json'), '{broken');
+  assert.equal(doctorOffline(cwd).config.errors[0]?.source, 'local');
+});
+
+test('Doctor reports the local file as the source of an overridden adr gate', () => {
+  const cwd = tmp('junior-doc-config-');
+  writeFileSync(join(cwd, 'delivery.config.json'), JSON.stringify({ adr: { dir: 'docs/adr', format: 'junior', gate: 'enforce' } }));
+  writeFileSync(join(cwd, 'delivery.local.json'), JSON.stringify({ adr: { gate: 'advisory' } }));
+  assert.equal(doctorOffline(cwd).config.adr['adr.gate'], 'local');
+});
+
+test('Doctor warns in a linked worktree without delivery.config.json', () => {
+  const root = tmp('junior-doc-worktree-main-');
+  const worktree = join(root, 'linked');
+  const git = (args: string[]) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  git(['init', '-q']);
+  git(['config', 'user.email', 'test@example.test']);
+  git(['config', 'user.name', 'Test']);
+  git(['config', 'commit.gpgsign', 'false']);
+  git(['commit', '--allow-empty', '-qm', 'base']);
+  git(['worktree', 'add', '-q', '-b', 'linked-check', worktree, 'HEAD']);
+  assert.match(doctorOffline(worktree).warnings.join('\n'), /git worktree has no delivery\.config\.json/);
 });

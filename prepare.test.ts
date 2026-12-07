@@ -359,9 +359,9 @@ test('renderBrief shows the ADR conformance section when the brief was gated', a
 
 test('chooseBrief allows a flagged option once an override is recorded after gating', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'junior-prepare-override-'));
-  const finding = { adrId: 'ADR-0001', ruleId: 'R1', rule: 'r', target: 'option:A', verdict: 'contradicts' as const, probability: 0.9, confidence: 'high' as const, adrHash: '', decision: null, lapsed: null, carried: null, cleared: false, stage: 'design' as const };
+  const finding = { adrId: 'ADR-0001', ruleId: 'R1', rule: 'r', target: 'option:A', verdict: 'contradicts' as const, probability: 0.9, confidence: 'high' as const, adrHash: '', decision: null, lapsed: null, carried: null, cleared: false, stage: 'design' as const, subject: 'design:brief' };
   const brief: any = { ...briefFixture(), adrGate: { gate: 'enforce', blocked: true, findings: [finding], checked: 1, skipped: [] } };
-  appendDecision(cwd, { by: 'owner', stage: 'design', adrId: 'ADR-0001', ruleId: 'R1', target: 'option:A', verdict: 'contradicts', decision: 'override', rationale: 'accepted exception' });
+  appendDecision(cwd, { by: 'owner', stage: 'design', adrId: 'ADR-0001', ruleId: 'R1', target: 'option:A', verdict: 'contradicts', decision: 'override', rationale: 'accepted exception', subject: 'design:brief' });
   const { contract } = chooseBrief({ cwd, task: { id: 't', deliverable: 'd', constraints: [] }, brief, choice: { option: 'A' } });
   assert.equal(contract.preparedFrom, 't');
 });

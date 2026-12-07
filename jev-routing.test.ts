@@ -70,7 +70,7 @@ test('invalid project provider fails rather than reverting to auto',async t=>{
 test('malformed project configuration cannot authorize an auto fallback',t=>{
  const root=project(t);
  writeFileSync(join(root,'delivery.config.json'),'{broken');
- assert.throws(()=>readProjectJevProvider(root),SyntaxError);
+ assert.throws(()=>readProjectJevProvider(root),/delivery.config.json is not valid JSON/);
 });
 
 for (const command of ['plan','analyze','spec-edges','matrix-adr','adr','adr-scope','adr-tickets']) {

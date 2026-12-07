@@ -2,6 +2,7 @@ import {existsSync,mkdirSync,readFileSync,readdirSync,realpathSync,renameSync,st
 import {dirname,resolve,relative,isAbsolute,join,sep} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {inspectHop} from './tools/tools.ts';
+import {projectConfigValue} from './project-config.ts';
 
 export interface HopCandidate {
  path:string;
@@ -24,7 +25,7 @@ export function projectRoot(start:string):string {
  const origin=resolve(start);
  let dir=origin;
  while (true) {
-  const hasDelivery=existsSync(join(dir,'.delivery'))||existsSync(join(dir,'delivery.config.json'));
+  const hasDelivery=existsSync(join(dir,'.delivery'))||existsSync(join(dir,'delivery.config.json'))||existsSync(join(dir,'delivery.local.json'));
   // The starting directory may itself be a checkout. Above it, only a project
   // marker (not an unrelated parent's .git) may claim the tree.
   if (hasDelivery||(dir===origin&&existsSync(join(dir,'.git')))) return dir;
@@ -49,9 +50,7 @@ function selectionValue(value:unknown):string|null {
 }
 
 function configuredHop(root:string):string|null {
- const config=readJson(join(root,'delivery.config.json'));
- if (!config||typeof config!=='object'||Array.isArray(config)) return null;
- const tools=(config as Record<string,unknown>).tools;
+ const tools=projectConfigValue(root,'tools');
  if (!tools||typeof tools!=='object'||Array.isArray(tools)) return null;
  return selectionValue((tools as Record<string,unknown>).hop);
 }
@@ -60,21 +59,23 @@ function activeHop(root:string):string|null {
  return selectionValue(readJson(join(root,'.delivery','active-hop.json')));
 }
 
-function selectionCommand(path:string):string {
- return `junior compact --hop ${JSON.stringify(path)}`;
+function selectionCommand(path:string,command='junior compact --hop <path>'):string {
+ const quoted=JSON.stringify(path);
+ return command.includes('<path')?command.replace('<path>',quoted):`${command} ${quoted}`;
 }
 
-function candidate(root:string,path:string):HopCandidate {
+function candidate(root:string,path:string,command?:string):HopCandidate {
  const manifest=readJson(path);
  const projectId=manifest&&typeof manifest==='object'&&typeof (manifest as any).projectId==='string'?(manifest as any).projectId:null;
  const revision=manifest&&typeof manifest==='object'&&typeof (manifest as any).revision==='number'?(manifest as any).revision:null;
  const full=canonical(path);
- return {path:full,relativePath:relative(root,full).split(sep).join('/'),projectId,revision,selectCommand:selectionCommand(full)};
+ return {path:full,relativePath:relative(root,full).split(sep).join('/'),projectId,revision,selectCommand:selectionCommand(full,command)};
 }
 
 function nestedManifests(root:string):string[] {
  const found:string[]=[];
  const ignored=new Set(['.git','node_modules','worktrees','worktree']);
+ const deliveryRoot=join(root,'.delivery');
  const walk=(dir:string):void=>{
   let entries;
   try { entries=readdirSync(dir,{withFileTypes:true}); } catch { return; }
@@ -83,6 +84,7 @@ function nestedManifests(root:string):string[] {
    if (entry.isSymbolicLink()) continue;
    const path=join(dir,entry.name);
    if (entry.isDirectory()) {
+    if (dir===deliveryRoot&&entry.name==='recovery') continue;
     if (!ignored.has(entry.name)) walk(path);
    } else if (entry.isFile()&&entry.name==='hop.json') found.push(path);
   }
@@ -107,9 +109,10 @@ export function discoverHops(cwd:string):HopCandidate[] {
  * candidate; several candidates are reported as ambiguous with an actionable
  * `--hop` command, never guessed.
  */
-export function resolveHop(cwd:string,options:{explicit?:string}={}):HopResolution {
+export function resolveHop(cwd:string,options:{explicit?:string;command?:string}={}):HopResolution {
  const root=projectRoot(cwd);
- const candidates=discoverHops(root);
+ const command=options.command??'junior compact --hop <path>';
+ const candidates=discoverHops(root).map(hop=>({...hop,selectCommand:selectionCommand(hop.path,command)}));
  if (options.explicit) {
   return {status:'selected',source:'explicit',path:canonical(resolve(cwd,options.explicit)),candidates};
  }
@@ -122,8 +125,8 @@ export function resolveHop(cwd:string,options:{explicit?:string}={}):HopResoluti
    message:'No nested Hop was found; the project default Hop path is being used.'};
  }
  if (candidates.length===1) return {status:'selected',source:'discovered',path:candidates[0].path,candidates};
- return {status:'ambiguous',candidates,command:'junior compact --hop <path>',
-  message:`Multiple nested Hops were found: ${candidates.map(hop=>hop.path).join(', ')}. Select one explicitly with: junior compact --hop <path>.`};
+ return {status:'ambiguous',candidates,command,
+  message:`Multiple nested Hops were found: ${candidates.map(hop=>hop.path).join(', ')}. Select one explicitly with: ${command}.`};
 }
 
 /** Persist an explicit project-level Hop selection in `.delivery/active-hop.json`.

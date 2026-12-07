@@ -252,7 +252,7 @@ test('an implementation check without --whole-change keeps one subject per chang
   writeFileSync(join(root, 'src', 'a.ts'), 'export const changedA = true;\n');
   writeFileSync(join(root, 'src', 'b.ts'), 'export const changedB = true;\n');
   const recorder = recordingClassifier('conforms');
-  await runAdrCli(['check', '--stage', 'implementation', '--base', base], {
+  await runAdrCli(['check', '--stage', 'implementation', '--base', base, '--no-relevance'], {
     cwd: root,
     classify: recorder.classify,
     stdout: capture().stdout,
@@ -393,11 +393,11 @@ test('#291: decide --adr --rule reports how many findings it covers', async () =
   assert.match(text, /ADR-0001\/R1: covers 3 findings/);
 });
 
-test('#291: a rule-level override clears every finding of the rule, including new targets', async () => {
+test('#312: a rule-level override clears every finding of the same check re-run', async () => {
   const root = seed(test);
   await implementationCheck(root, ['src/a.ts', 'src/b.ts']);
   await decide(root, ['--adr', 'ADR-0001', '--rule', 'R1', '--override', '--reason', 'accepted risk']);
-  assert.equal(await implementationCheck(root, ['src/a.ts', 'src/b.ts', 'src/new.ts']), 0);
+  assert.equal(await implementationCheck(root, ['src/a.ts', 'src/b.ts']), 0);
 });
 
 test('#291: a rule-level decision leaves the other rules of the ADR blocked', async () => {
@@ -450,13 +450,14 @@ test('#291: a rule-level decision that matches no finding needs --standing', asy
   assert.deepEqual([status, /no finding .* add --standing/.test(text)], [1, true]);
 });
 
-test('#291: a standing rule-level decision can be recorded before any finding', async () => {
+test('#291: a standing rule-level decision recorded before any finding clears a later uncertain finding', async () => {
   const root = seed(test);
   await decide(root, [
     '--adr', 'ADR-0001', '--rule', 'R1', '--override', '--reason', 'r',
     '--standing', '--expires', 'until-adr-change', '--stage', 'implementation',
   ]);
-  assert.equal(await implementationCheck(root, ['src/a.ts']), 0);
+  await implementationCheckWith(root, ['src/a.ts'], 'uncertain');
+  assert.equal(latest(root).findings[0]?.cleared, true);
 });
 
 test('#291: a standing until-adr-change rule-level decision lapses when the ADR changes', async () => {
@@ -497,6 +498,139 @@ test('#291: decide --help shows the rule-level form', async () => {
   const out = capture();
   await runAdrCli(['decide', '--help'], {cwd: root, git: fakeGit(), stdout: out.stdout});
   assert.match(out.text(), /decide --adr <ADR-id> \[--rule <rule-id>\]/);
+});
+
+async function implementationCheckWith(root: string, files: string[], choice: string): Promise<number> {
+  return runAdrCli(['check', '--stage', 'implementation'], {
+    cwd: root,
+    classify: recordingClassifier(choice).classify,
+    git: fakeGit(files),
+    stdout: capture().stdout,
+    stderr: capture().stdout,
+  });
+}
+
+async function designCheckWith(root: string, choice: string): Promise<number> {
+  const input = join(root, 'brief.md');
+  writeFileSync(input, 'Change src/widget.ts to keep the tree honest.\n');
+  return runAdrCli(['check', '--stage', 'design', '--input', input], {
+    cwd: root,
+    classify: recordingClassifier(choice).classify,
+    git: fakeGit(),
+    stdout: capture().stdout,
+    stderr: capture().stdout,
+  });
+}
+
+test('#312: an implementation-stage uncertain override clears the same check re-run', async () => {
+  const root = seed(test);
+  await implementationCheckWith(root, ['src/a.ts'], 'uncertain');
+  await decide(root, ['--adr', 'ADR-0001', '--rule', 'R1', '--override', '--reason', 'accepted risk']);
+  await implementationCheckWith(root, ['src/a.ts'], 'uncertain');
+  assert.equal(latest(root).findings[0]?.cleared, true);
+});
+
+test('#312: an uncertain override does not clear a later design-stage finding', async () => {
+  const root = seed(test);
+  await implementationCheckWith(root, ['src/a.ts'], 'uncertain');
+  await decide(root, ['--adr', 'ADR-0001', '--rule', 'R1', '--override', '--reason', 'accepted risk']);
+  await designCheckWith(root, 'uncertain');
+  assert.equal(latest(root).findings[0]?.cleared, false);
+});
+
+test('#312: an uncertain override does not clear a contradicts finding', async () => {
+  const root = seed(test);
+  await implementationCheckWith(root, ['src/a.ts'], 'uncertain');
+  await decide(root, ['--adr', 'ADR-0001', '--rule', 'R1', '--override', '--reason', 'accepted risk']);
+  await implementationCheckWith(root, ['src/a.ts'], 'contradicts');
+  assert.equal(latest(root).findings[0]?.cleared, false);
+});
+
+test('#312: an uncertain override does not clear a finding from another subject', async () => {
+  const root = seed(test);
+  await implementationCheckWith(root, ['src/a.ts'], 'uncertain');
+  await decide(root, ['--adr', 'ADR-0001', '--rule', 'R1', '--override', '--reason', 'accepted risk']);
+  await implementationCheckWith(root, ['src/b.ts'], 'uncertain');
+  assert.equal(latest(root).findings[0]?.cleared, false);
+});
+
+test('#312: a rule-level decision records the check subject and verdict', async () => {
+  const root = seed(test);
+  await implementationCheckWith(root, ['src/a.ts'], 'uncertain');
+  await decide(root, ['--adr', 'ADR-0001', '--rule', 'R1', '--override', '--reason', 'accepted risk']);
+  assert.deepEqual(
+    [readLedger(root)[0]?.subject, readLedger(root)[0]?.verdict],
+    [latest(root).findings[0]?.subject, 'uncertain'],
+  );
+});
+
+test('#312: a per-finding decision records the check subject', async () => {
+  const root = seed(test);
+  await designCheck(root);
+  await decide(root, ['F1', '--override', '--reason', 'accepted risk']);
+  assert.equal(readLedger(root)[0]?.subject, latest(root).findings[0]?.subject);
+});
+
+test('#312: decide --revoke appends a revoke entry', async () => {
+  const root = seed(test);
+  await implementationCheckWith(root, ['src/a.ts'], 'uncertain');
+  await decide(root, ['--adr', 'ADR-0001', '--rule', 'R1', '--override', '--reason', 'accepted risk']);
+  const id = readLedger(root)[0]?.id as string;
+  await decide(root, ['--revoke', id, '--by', 'Alice', '--reason', 'no longer needed']);
+  assert.equal(readLedger(root).at(-1)?.decision, 'revoke');
+});
+
+test('#312: decide --revoke reports the revoked decision and its replacement', async () => {
+  const root = seed(test);
+  await implementationCheckWith(root, ['src/a.ts'], 'uncertain');
+  await decide(root, ['--adr', 'ADR-0001', '--rule', 'R1', '--override', '--reason', 'accepted risk']);
+  const id = readLedger(root)[0]?.id as string;
+  const { text } = await decide(root, ['--revoke', id, '--by', 'Alice', '--reason', 'no longer needed']);
+  assert.match(text, /revoked adrd-[0-9a-f]{12} \(ADR-0001\/R1 \*\) as adrd-[0-9a-f]{12}/);
+});
+
+test('#312: a revoked override no longer clears the same check re-run', async () => {
+  const root = seed(test);
+  await implementationCheckWith(root, ['src/a.ts'], 'uncertain');
+  await decide(root, ['--adr', 'ADR-0001', '--rule', 'R1', '--override', '--reason', 'accepted risk']);
+  const id = readLedger(root)[0]?.id as string;
+  await decide(root, ['--revoke', id, '--by', 'Alice', '--reason', 'no longer needed']);
+  await implementationCheckWith(root, ['src/a.ts'], 'uncertain');
+  assert.equal(latest(root).findings[0]?.cleared, false);
+});
+
+test('#312: decide --revoke refuses an unknown decision id', async () => {
+  const root = seed(test);
+  const { status } = await decide(root, ['--revoke', 'adrd-000000000000', '--by', 'Alice', '--reason', 'gone']);
+  assert.equal(status, 1);
+});
+
+test('#312: decide --revoke refuses an already revoked decision', async () => {
+  const root = seed(test);
+  await implementationCheckWith(root, ['src/a.ts'], 'uncertain');
+  await decide(root, ['--adr', 'ADR-0001', '--rule', 'R1', '--override', '--reason', 'accepted risk']);
+  const id = readLedger(root)[0]?.id as string;
+  await decide(root, ['--revoke', id, '--by', 'Alice', '--reason', 'no longer needed']);
+  const { status } = await decide(root, ['--revoke', id, '--by', 'Alice', '--reason', 'again']);
+  assert.equal(status, 1);
+});
+
+test('#312: decide --revoke without --by exits 1', async () => {
+  const root = seed(test);
+  await implementationCheckWith(root, ['src/a.ts'], 'uncertain');
+  await decide(root, ['--adr', 'ADR-0001', '--rule', 'R1', '--override', '--reason', 'accepted risk']);
+  const id = readLedger(root)[0]?.id as string;
+  const { status } = await decide(root, ['--revoke', id, '--reason', 'no longer needed']);
+  assert.equal(status, 1);
+});
+
+test('#312: decide --revoke without --reason exits 1', async () => {
+  const root = seed(test);
+  await implementationCheckWith(root, ['src/a.ts'], 'uncertain');
+  await decide(root, ['--adr', 'ADR-0001', '--rule', 'R1', '--override', '--reason', 'accepted risk']);
+  const id = readLedger(root)[0]?.id as string;
+  const { status } = await decide(root, ['--revoke', id, '--by', 'Alice']);
+  assert.equal(status, 1);
 });
 
 test('check-tickets without --post does not comment on the adapter', async () => {
@@ -1293,7 +1427,7 @@ test('a compacted latest.json slims unscored findings to the decide fields', asy
   const root = seed(test);
   await largeCheck(root);
   assert.deepEqual(Object.keys(latest(root).findings[1]).sort(), [
-    'adrHash', 'adrId', 'cleared', 'confidence', 'id', 'probability', 'ruleId', 'stage', 'target', 'verdict',
+    'adrHash', 'adrId', 'cleared', 'confidence', 'evidence', 'id', 'location', 'probability', 'ruleId', 'stage', 'subject', 'target', 'verdict',
   ]);
 });
 

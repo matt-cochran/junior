@@ -1,4 +1,4 @@
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { runSync } from './spawn-sync.ts';
 import { createHash } from 'node:crypto';
 import { join, dirname, isAbsolute } from 'node:path';
@@ -13,6 +13,7 @@ import { readDataPolicy } from './data-policy.ts';
 import type { ClarifyDeps } from './clarify.ts';
 import type { PiCapabilities } from './pi-isolation.ts';
 import { systemClock, type Clock, type ClockTimer } from './clock.ts';
+import { readProjectConfig } from './project-config.ts';
 import type { SpawnChild } from './runtime.ts';
 import { DEFAULT_JEV, CONFIDENCE_THRESHOLD, MAX_GATE_QUESTIONS, answerConfidence, type JevMode } from './worker-approval.ts';
 import { acceptanceText, acceptanceTexts, acceptanceWhen, resolveContext, type ResolvedContextEntry } from './worker-contract.ts';
@@ -61,10 +62,12 @@ export type GateUsage = {
 
 export type JevAttention = {
  target:'commodity'|'frontier'|'manager';
- decision:'delegate'|'frontier_required'|'uncertain'|'clarify';
- /** The classifier question whose answer drove this decision, or `tool_setup`
-  * when enforce mode blocked a required tool whose manager setup was unmet. */
- trigger:'requires_frontier'|'contract_clear'|'blocking_assumptions'|'error'|'tool_setup';
+ decision:'delegate'|'frontier_required'|'uncertain'|'clarify'|'advisory';
+ /** The classifier question whose answer drove this decision, `tool_setup`
+  * when enforce mode blocked a required tool whose manager setup was unmet, or
+  * `blocking_assumptions_advisory` when an enforce generic assumption was
+  * downgraded instead of blocking. */
+ trigger:'requires_frontier'|'contract_clear'|'blocking_assumptions'|'blocking_assumptions_advisory'|'error'|'tool_setup';
  /** The routed tool plan from the trait answers, or null when the readiness
   * classification was missing or failed. */
  toolPlan:ToolRoute|null;
@@ -220,7 +223,40 @@ function preflightState(t:any, opts:PreflightOpts) {
  };
 }
 
-function preflightQuestions(opts:PreflightOpts):{ questions:Record<string,GateQuestion>; catalogTraits:string[] } {
+type AssumptionElement = { id:string; text:string; part:ContractPart };
+
+function elementText(value:any):string {
+ if (typeof value === 'string') return value;
+ if (value && typeof value === 'object' && typeof value.text === 'string') return value.text;
+ return value === null || value === undefined ? '' : String(value);
+}
+
+function elementId(value:any, index:number, prefix:string):string {
+ if (value && typeof value === 'object' && typeof value.id === 'string' && value.id.trim()) return value.id;
+ return `${prefix}${index + 1}`;
+}
+
+function assumptionElements(t:any):AssumptionElement[] {
+ const elements:AssumptionElement[] = [{ id:'deliverable', text:elementText(t?.deliverable), part:'deliverable' }];
+ const acceptance = Array.isArray(t?.acceptance) ? t.acceptance : [];
+ acceptance.forEach((item:any, index:number) => elements.push({
+  id:elementId(item, index, 'AC'), text:acceptanceText(item), part:'acceptance',
+ }));
+ const constraints = Array.isArray(t?.constraints) ? t.constraints : [];
+ constraints.forEach((item:any, index:number) => elements.push({
+  id:elementId(item, index, 'C'), text:elementText(item), part:'constraints',
+ }));
+ return elements.filter((element) => element.text.trim() !== '');
+}
+
+function assumptionPartCriteria(t:any):Record<string,string> {
+ const criteria:Record<string,string> = {};
+ for (const element of assumptionElements(t)) criteria[element.id] = element.text;
+ criteria.none = 'No specific contract element; the blocking assumption is generic.';
+ return criteria;
+}
+
+function preflightQuestions(t:any, opts:PreflightOpts):{ questions:Record<string,GateQuestion>; catalogTraits:string[] } {
  const questions:Record<string,GateQuestion> = {
   requires_frontier: {
    type:'bool',
@@ -256,12 +292,18 @@ function preflightQuestions(opts:PreflightOpts):{ questions:Record<string,GateQu
    criteria:opts.modelProfiles,
   };
  }
- // Name the least-clear contract part in the same call, before the traits so
- // it counts against MAX_GATE_QUESTIONS.
+ // Name the least-clear contract part and the element a blocking assumption
+ // concerns in the same call, before the traits so they count against
+ // MAX_GATE_QUESTIONS.
  questions.contract_part = {
   type:'choice',
   instructions:'Which part of the contract is least clear or rests on an unstated assumption? Judge only from the contract text and code context.',
   criteria:CONTRACT_PART_DESCRIPTIONS,
+ };
+ questions.assumption_part = {
+  type:'choice',
+  instructions:'Which contract element does the unresolved blocking assumption concern? Name the single acceptance criterion, constraint or deliverable whose text the assumption depends on, or none when no element is named. Judge only from the contract text and code context.',
+  criteria:assumptionPartCriteria(t),
  };
  // One binary trait question per playbook trait, in the same call. When the
  // catalog is unavailable, or adding every trait would exceed the per-call
@@ -281,27 +323,72 @@ function preflightQuestions(opts:PreflightOpts):{ questions:Record<string,GateQu
  return { questions, catalogTraits };
 }
 
-function preflightAttention(error:string|undefined, frontier:BoolVerdict, clear:BoolVerdict, assumptions:BoolVerdict, routing:ToolRoute|null, detail:ReturnType<typeof clarifyDetail>):JevAttention {
- const probabilities = { requires_frontier:frontier.probability, contract_clear:clear.probability, blocking_assumptions:assumptions.probability };
- return error
-  ? {target:'manager',decision:'uncertain',trigger:'error',threshold:CONFIDENCE_THRESHOLD,probabilities,reason:error,probability:frontier.probability,toolPlan:routing}
-  : frontier.verdict === 'uncertain'
-   ? {target:'manager',decision:'uncertain',trigger:'requires_frontier',threshold:CONFIDENCE_THRESHOLD,probabilities,reason:'Frontier suitability is uncertain or missing; manager assessment required.',probability:frontier.probability,toolPlan:routing}
-   : frontier.verdict === 'true'
-    ? {target:'frontier',decision:'frontier_required',trigger:'requires_frontier',threshold:CONFIDENCE_THRESHOLD,probabilities,reason:'Jev recommends frontier attention for the task scope and decision requirements.',probability:frontier.probability,toolPlan:routing}
-    : clear.verdict !== 'true'
-     ? {target:'manager',decision:'clarify',trigger:'contract_clear',threshold:CONFIDENCE_THRESHOLD,probabilities,reason:contractClarifyReason(clear.probability),probability:clear.probability,toolPlan:routing,...detail}
-     : assumptions.verdict !== 'false'
-      ? {target:'manager',decision:'clarify',trigger:'blocking_assumptions',threshold:CONFIDENCE_THRESHOLD,probabilities,reason:assumptionClarifyReason(assumptions),probability:assumptions.probability,toolPlan:routing,...detail}
-      : {target:'commodity',decision:'delegate',trigger:'requires_frontier',threshold:CONFIDENCE_THRESHOLD,probabilities,reason:'Suitable for bounded commodity execution with independent checks and manager review.',probability:frontier.probability,toolPlan:routing};
+type AssumptionAttention =
+ | { kind:'legacy' }
+ | { kind:'advisory' }
+ | { kind:'specific'; detail:ReturnType<typeof clarifyDetail> };
+
+function assumptionPartChoice(answer:any):{ id:string; confidence:number|null }|null {
+ if (!answer || answer.type !== 'choice' || typeof answer.choice !== 'string') return null;
+ const confidence = typeof answer.confidence === 'number' && Number.isFinite(answer.confidence) ? answer.confidence : null;
+ return { id:answer.choice, confidence };
 }
 
-function preflightStatus(frontier:BoolVerdict, clear:BoolVerdict, assumptions:BoolVerdict):JevPreflight['status'] {
+function namedAssumptionElement(t:any, answer:any):AssumptionElement|null {
+ const choice = assumptionPartChoice(answer);
+ if (!choice || choice.id === 'none' || choice.confidence === null || choice.confidence < CONFIDENCE_THRESHOLD) return null;
+ return assumptionElements(t).find((element) => element.id === choice.id) ?? null;
+}
+
+function assumptionAttention(t:any, answer:any):AssumptionAttention {
+ // Only enforce mode distinguishes a specific contract element; shadow keeps
+ // the existing clarify shape and explicit workflows keep their own rule.
+ if (t?.jev?.mode !== 'enforce') return { kind:'legacy' };
+ const element = namedAssumptionElement(t, answer);
+ if (!element) return { kind:'advisory' };
+ const choice = assumptionPartChoice(answer);
+ const question = `What must "${element.text}" assume that the contract leaves unstated?`;
+ return { kind:'specific', detail:{
+  part:{ name:element.part, probability:choice?.confidence ?? null },
+  excerpt:element.text.slice(0, 600),
+  questions:[question],
+ }};
+}
+
+/** The attention for an unresolved blocking assumption: advisory when generic, clarify otherwise. */
+function assumptionDecision(base:{threshold:number; probabilities:Record<string,number|null>; toolPlan:ToolRoute|null}, assumptions:BoolVerdict, detail:ReturnType<typeof clarifyDetail>, assumption:AssumptionAttention):JevAttention {
+ if (assumption.kind === 'advisory') {
+  return {target:'manager',decision:'advisory',trigger:'blocking_assumptions_advisory',...base,reason:'generic blocking assumption; no contract element named',probability:assumptions.probability};
+ }
+ const extra = assumption.kind === 'specific' ? assumption.detail : detail;
+ return {target:'manager',decision:'clarify',trigger:'blocking_assumptions',...base,reason:assumptionClarifyReason(assumptions),probability:assumptions.probability,...extra};
+}
+
+function preflightAttention(error:string|undefined, frontier:BoolVerdict, clear:BoolVerdict, assumptions:BoolVerdict, routing:ToolRoute|null, detail:ReturnType<typeof clarifyDetail>, assumption:AssumptionAttention):JevAttention {
+ const probabilities = { requires_frontier:frontier.probability, contract_clear:clear.probability, blocking_assumptions:assumptions.probability };
+ const base = {threshold:CONFIDENCE_THRESHOLD,probabilities,toolPlan:routing};
+ return error
+  ? {target:'manager',decision:'uncertain',trigger:'error',...base,reason:error,probability:frontier.probability}
+  : frontier.verdict === 'uncertain'
+   ? {target:'manager',decision:'uncertain',trigger:'requires_frontier',...base,reason:'Frontier suitability is uncertain or missing; manager assessment required.',probability:frontier.probability}
+   : frontier.verdict === 'true'
+    ? {target:'frontier',decision:'frontier_required',trigger:'requires_frontier',...base,reason:'Jev recommends frontier attention for the task scope and decision requirements.',probability:frontier.probability}
+    : clear.verdict !== 'true'
+     ? {target:'manager',decision:'clarify',trigger:'contract_clear',...base,reason:contractClarifyReason(clear.probability),probability:clear.probability,...detail}
+     : assumptions.verdict !== 'false'
+      ? assumptionDecision(base, assumptions, detail, assumption)
+      : {target:'commodity',decision:'delegate',trigger:'requires_frontier',...base,reason:'Suitable for bounded commodity execution with independent checks and manager review.',probability:frontier.probability};
+}
+
+function preflightStatus(frontier:BoolVerdict, clear:BoolVerdict, assumptions:BoolVerdict, assumption:AssumptionAttention):JevPreflight['status'] {
+ const advisory = assumption.kind === 'advisory';
  if (frontier.verdict === 'true') return 'block';
- if (clear.verdict === 'false' || assumptions.verdict === 'true') return 'block';
+ if (clear.verdict === 'false') return 'block';
+ if (!advisory && assumptions.verdict === 'true') return 'block';
  if (frontier.verdict === 'uncertain') return 'uncertain';
- if (clear.verdict === 'uncertain' || assumptions.verdict === 'uncertain') return 'uncertain';
- if (clear.verdict === 'true' && assumptions.verdict === 'false') return 'pass';
+ if (clear.verdict === 'uncertain') return 'uncertain';
+ if (!advisory && assumptions.verdict === 'uncertain') return 'uncertain';
+ if (clear.verdict === 'true' && (assumptions.verdict === 'false' || advisory)) return 'pass';
  return 'block';
 }
 
@@ -317,7 +404,7 @@ function traitProbabilitiesFrom(answers:Record<string,any>, catalogTraits:string
 /** Readiness gate: is the contract clear and free of unresolved assumptions? */
 export async function assessPreflight(t:any, classify:GateClassifier, opts:PreflightOpts = {}):Promise<JevPreflight> {
  const state = preflightState(t, opts);
- const { questions, catalogTraits } = preflightQuestions(opts);
+ const { questions, catalogTraits } = preflightQuestions(t, opts);
  const { result, error } = await invokeClassifier(classify, state, questions, opts.timeoutMs, opts.clock);
  const answers = result?.answers ?? {};
  const confidence:Record<string,number|null> = {};
@@ -333,11 +420,12 @@ export async function assessPreflight(t:any, classify:GateClassifier, opts:Prefl
   try { routing = routeTools(traitProbabilities); } catch { routing = null; }
  }
  const detail = clarifyDetail(state, contractPartVerdict(answers.contract_part));
- const attention = preflightAttention(error, frontier, clear, assumptions, routing, detail);
+ const assumption = assumptionAttention(t, answers.assumption_part);
+ const attention = preflightAttention(error, frontier, clear, assumptions, routing, detail, assumption);
  const base = { attention, answers, confidence, usage, reportedProvider:result?.provider, reportedModel:result?.model };
  // A gate error is not a pass or a definite block: it is uncertain.
  if (error) return { status:'uncertain', ...base, error };
- return { status:preflightStatus(frontier, clear, assumptions), ...base };
+ return { status:preflightStatus(frontier, clear, assumptions, assumption), ...base };
 }
 
 type PostflightCriterion = {qid:string; id:string; index:number; text:string; when?:string; checks?:number[]; mitigates?:string[]};
@@ -630,21 +718,24 @@ export async function createProjectJevClassifier(cwd:string, deps:JevClassifierD
  return createJevClassifier(provider, { ...deps, gateway: { ...deps.gateway, policy }, limits: deps.limits ?? readProjectJevLimits(cwd) });
 }
 
-/** Read the project's Jev provider. An absent file/setting defaults to auto;
+/** The merged `jev` block. A malformed project or local file is an error,
+ * never permission to switch gateways or ignore personal overrides. */
+function readMergedJevConfig(cwd:string):any {
+ const { config, errors } = readProjectConfig(cwd);
+ if (errors.length > 0) throw new Error(errors.map((error) => error.message).join('; '));
+ return config.jev;
+}
+
+/** Read the project's Jev provider. An absent setting defaults to auto;
  * malformed configuration is an error, never permission to switch gateways. */
 export function readProjectJevProvider(cwd:string):JevProvider {
- const path=join(cwd,'delivery.config.json');
- if (!existsSync(path)) return 'auto';
- const raw=JSON.parse(readFileSync(path,'utf8'));
- const value=raw?.jev?.provider;
+ const value = readMergedJevConfig(cwd)?.provider;
  return value === undefined ? 'auto' : validateJevProvider(value);
 }
 
 /** #308: the project's `jev.limits` overrides (raw; validated by createJevClassifier). */
 export function readProjectJevLimits(cwd:string):unknown {
- const path=join(cwd,'delivery.config.json');
- if (!existsSync(path)) return undefined;
- return JSON.parse(readFileSync(path,'utf8'))?.jev?.limits;
+ return readMergedJevConfig(cwd)?.limits;
 }
 
 export type SpawnResult = { status:number|null; stdout?:string; stderr?:string; error?:Error };

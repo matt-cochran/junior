@@ -165,6 +165,8 @@ export function clarificationApplies(
   plan: { playbooks?: Array<{ id?: string }> } | null | undefined,
 ): boolean {
   const trigger = attention?.trigger;
+  // An advisory attention (a generic blocking assumption under enforce) is
+  // recorded but never opens a clarification session; the run proceeds.
   if (attention?.decision === 'clarify' && (trigger === 'contract_clear' || trigger === 'blocking_assumptions')) {
     return true;
   }

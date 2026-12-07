@@ -13,6 +13,7 @@ export type InitOptions = SkillInitOptions & { agentInstructions?:boolean };
 import { doctor, summarizeInstall } from './setup-doctor.ts';
 import { installStoreDenyRules } from './harness.ts';
 import { runSync } from './spawn-sync.ts';
+import { LOCAL_CONFIG_FILE, PROJECT_CONFIG_FILE } from './project-config.ts';
 
 export type MatrixOutcome = {
  /** True only when this run created `.crossmatrix/` through `crossmatrix-mcp init`. */
@@ -74,7 +75,7 @@ function exampleTask(cwd:string, execPath:string):any {
  * `.delivery/` is always excluded because it is runtime-owned output. */
 function generatedExcludePatterns(skill:SkillResult, created:string[]):string[] {
  const patterns=['/.delivery/'];
- if (created.includes('delivery.config.json')) patterns.push('/delivery.config.json');
+ if (created.includes(LOCAL_CONFIG_FILE)) patterns.push(`/${LOCAL_CONFIG_FILE}`);
  if (created.includes('tasks/example-task.json')) patterns.push('/tasks/example-task.json');
  if (skill.scope === 'project') {
   for (const action of skill.actions) {
@@ -102,6 +103,12 @@ function defaultMatrixInit(deps:SetupDeps, dir:string):{created:string[]} {
  * preserved. Installation happens only when `opts.install` is true. */
 /** Raise an older `pi.testedVersion` in delivery.config.json to `tested`,
  * preserving every other field and the file's two-space formatting. */
+/** True when the local overlay exists and pins `pi`. */
+function localPinHolder(deps:SetupDeps, localPath:string):boolean {
+ if (!exists(deps,localPath)) return false;
+ try { return JSON.parse(readText(deps,localPath))?.pi !== undefined; } catch { return false; }
+}
+
 function refreshProjectPiPin(deps:SetupDeps, path:string, tested:string, write:(p:string,d:string)=>void):NonNullable<InitResult['piPin']>|undefined {
  let config:any;
  try { config=JSON.parse(readText(deps,path)); } catch { return { from:'', to:'', action:'unreadable' }; }
@@ -120,19 +127,28 @@ type TestedPi={ name:string; version:string };
 function seedProjectFiles(deps:SetupDeps, opts:InitOptions, cwd:string, write:(p:string,d:string)=>void, mkdir:(p:string)=>void, tested:TestedPi):{ created:string[]; preserved:string[]; piPin:InitResult['piPin'] } {
  const created:string[]=[];
  const preserved:string[]=[];
- const defaultsPath=join(cwd,'delivery.config.json');
+ const defaultsPath=join(cwd,PROJECT_CONFIG_FILE);
+ const localPath=join(cwd,LOCAL_CONFIG_FILE);
+ const projectExists=exists(deps,defaultsPath);
+ const localExists=exists(deps,localPath);
  let piPin:InitResult['piPin'];
- if (exists(deps,defaultsPath)) {
-  preserved.push('delivery.config.json');
-  // `junior update` moves a consumer to the Pi this Junior is tested with: a
-  // project pin older than the built-in tested version (written by an older
-  // init) is raised; a newer pin is a deliberate choice and is left alone.
-  if (opts.command === 'update') piPin=refreshProjectPiPin(deps, defaultsPath, tested.version, write);
- } else {
-  const config:any={ provider:DEFAULT_PROVIDER, model:DEFAULT_MODEL };
-  if (tested) config.pi={ name:tested.name, testedVersion:tested.version };
-  write(defaultsPath, JSON.stringify(config,null,2)+'\n');
-  created.push('delivery.config.json');
+ // #311: a fresh init writes only the gitignored personal overlay, so the
+ // checkout stays clean; delivery.config.json appears when team policy is
+ // first written (for example by `junior adr init`) and is then committed.
+ if (projectExists) preserved.push(PROJECT_CONFIG_FILE);
+ if (localExists) preserved.push(LOCAL_CONFIG_FILE);
+ if (!projectExists && !localExists) {
+  const personal:any={ provider:DEFAULT_PROVIDER, model:DEFAULT_MODEL };
+  if (tested) personal.pi={ name:tested.name, testedVersion:tested.version };
+  write(localPath, JSON.stringify(personal,null,2)+'\n');
+  created.push(LOCAL_CONFIG_FILE);
+ }
+ // `junior update` moves a consumer to the Pi this Junior is tested with: a
+ // pin older than the built-in tested version (written by an older init) is
+ // raised in whichever file holds it; a newer pin is a deliberate choice.
+ if (opts.command === 'update' && (projectExists || localExists)) {
+  const pinPath=localPinHolder(deps,localPath) || !projectExists ? localPath : defaultsPath;
+  piPin=refreshProjectPiPin(deps, pinPath, tested.version, write);
  }
 
  const examplePath=join(cwd,'tasks','example-task.json');

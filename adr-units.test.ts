@@ -133,6 +133,32 @@ test('control-flow blocks are not symbols', () => {
   assert.deepEqual(locateSymbols('a.ts', source)[0]?.children, []);
 });
 
+test('a long Markdown heading label is cut at a word boundary with an ellipsis', () => {
+  const words = Array.from({ length: 20 }, (_, index) => `word${index}`);
+  assert.equal(locateSymbols('design.md', `# ${words.join(' ')}`)[0]?.name, `${words.slice(0, 12).join(' ')}…`);
+});
+
+test('the C# locator recognises a class, a brace property and an expression-bodied method', () => {
+  const source = [
+    'namespace Demo',
+    '{',
+    '    public class Handler',
+    '    {',
+    '        [Required]',
+    '        public string Name { get; set; }',
+    '',
+    '        public int Count => _items.Count;',
+    '',
+    '        public void Save(int value) => _items.Add(value);',
+    '    }',
+    '}',
+  ].join('\n');
+  assert.deepEqual(
+    locateSymbols('src/Handler.cs', source).map((symbol) => [symbol.name, symbol.children.map((child) => child.name)]),
+    [['Demo', ['Handler']]],
+  );
+});
+
 // --- property: no unit exceeds the budget, and every changed line is covered ---
 
 /** Deterministic pseudo-random numbers (mulberry32). */

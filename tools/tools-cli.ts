@@ -99,24 +99,52 @@ function buildCallRequest(rest: string[]): CallRequest {
   return { tool: source, arguments: parseInlineArguments(rest.slice(1)) };
 }
 
-async function cliCall(args: string[]): Promise<CallOutcome> {
-  const defaultHop = isToolName(args[0]);
-  let hopPath = defaultHop ? "" : (args[0] ?? "");
-  if (defaultHop) {
+const CALL_HOP_COMMAND = "junior tools call --hop <path> <tool> ...";
+
+/** Remove `call` options that precede the tool name, leaving the positional tail. */
+function parseCallOptions(args: string[]): { hopPath?: string; positional: string[] } {
+  const positional: string[] = [];
+  let hopPath: string | undefined;
+  let beforeTool = true;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "--full") continue;
+    if (beforeTool && isToolName(arg)) beforeTool = false;
+    if (beforeTool && arg === "--hop") {
+      const value = args[index + 1];
+      if (value === undefined) throw new HopError("USAGE", CALL_USAGE);
+      hopPath = value;
+      index++;
+      continue;
+    }
+    positional.push(arg);
+  }
+  return { hopPath, positional };
+}
+
+async function cliCall(args: string[], hopOption?: string): Promise<CallOutcome> {
+  const leadingHop = isToolName(args[0]) ? undefined : args[0];
+  const envHop = hopOption === undefined ? process.env.JUNIOR_HOP?.trim() || undefined : undefined;
+  const hopPath = hopOption ?? leadingHop ?? envHop;
+  const tool = leadingHop === undefined ? args[0] : args[1];
+  const rest = args.slice(leadingHop === undefined ? 1 : 2);
+  if (!hopPath) {
     // Resolve late so the tools module does not form an import cycle with the
     // hop-context module (hop-context itself imports inspectHop from here).
     const { resolveHop } = await import("../hop-context.ts");
-    const resolution = resolveHop(process.cwd());
+    const resolution = resolveHop(process.cwd(), { command: CALL_HOP_COMMAND });
     if (resolution.status === "ambiguous") {
       throw new HopError(
         "BAD_REQUEST",
         `${resolution.message} Use: ${resolution.candidates.map((hop) => hop.selectCommand).join(" or ")}`,
       );
     }
-    hopPath = resolution.path;
+    return callSelectedHop(resolution.path, tool, rest);
   }
-  const tool = defaultHop ? args[0] : args[1];
-  const rest = args.slice(defaultHop ? 1 : 2);
+  return callSelectedHop(hopPath, tool, rest);
+}
+
+function callSelectedHop(hopPath: string, tool: string | undefined, rest: string[]): Promise<CallOutcome> {
   if (!hopPath || tool === undefined) throw new HopError("USAGE", CALL_USAGE);
   if (!isToolName(tool)) throw new HopError("UNKNOWN_TOOL", `unknown tool '${tool}'`);
   return callHop(hopPath, tool, buildCallRequest(rest));
@@ -186,7 +214,8 @@ export async function main(argv: string[]): Promise<number> {
   }
   try {
     const full = command === "call" && rest.includes("--full");
-    const positional = command === "call" ? rest.filter((arg) => arg !== "--full") : rest;
+    const parsed = command === "call" ? parseCallOptions(rest) : { positional: rest };
+    const positional = parsed.positional;
     for (const arg of positional) {
       if (arg.startsWith("-") && arg !== "-") {
         throw new HopError("USAGE", `Unknown option for tools ${command}: ${arg}`);
@@ -196,7 +225,7 @@ export async function main(argv: string[]): Promise<number> {
       throw new HopError("USAGE", spec.usage);
     }
     if (command === "call") {
-      const outcome = await cliCall(positional);
+      const outcome = await cliCall(positional, "hopPath" in parsed ? parsed.hopPath : undefined);
       if (full) {
         process.stdout.write(JSON.stringify(outcome, null, 2) + "\n");
       } else if (outcome.ok) {

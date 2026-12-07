@@ -708,76 +708,65 @@ async function pool<T>(tasks: (() => Promise<T>)[], limit: number): Promise<T[]>
   return results;
 }
 
-export async function analyze(options: AnalyzeOptions): Promise<AnalysisResult> {
-  const resolved = resolveInput(options.input);
-  const planned = planCells(resolved);
-
-  if (options.dryRun) {
-    const budget = budgetFor(options.capabilities ?? capabilitiesFor(undefined), 'dry-run', options.maxInputTokens ?? options.classify?.maxInputTokens);
-    const batches = budgetedBatches(resolved, budget, options.maxQuestions, planned);
-    return {
-      dryRun: true,
-      plan: estimatePlan(planned.length, batches.requests.length + batches.oversized.length),
-      questions: planned.map((cell) => ({
-        questionId: cell.questionId,
-        itemId: cell.itemId,
-        criterionId: cell.criterionId,
-        instructions: cell.question.instructions,
-        options: Object.keys(cell.question.criteria ?? {}),
-      })),
-      ranking: [],
-      cells: [],
-      coverage: [],
-      orphans: [],
-      review: [],
-      sensitivity: [],
-      usage: { ...EMPTY_USAGE },
-    };
-  }
-
-  const classify = options.classify;
-  if (!classify) throw new Error('analysis requires a classifier unless --dry-run');
-  const transport = transportFor(classify, options);
-  const criterionOf = new Map(resolved.criteria.map((criterion) => [criterion.id, criterion]));
-  const byQuestion = new Map<string, CellResult>();
-  const counters = { calls: 0, questions: 0, cached: 0, attempts: 0, retries: 0 };
-  const errors: AnalysisErrors = { cells: 0, byKind: {}, messages: [] };
-  let fatal: ClassifierUnavailableError | null = null;
-
-  const recordError = (cell: PlannedCell, error: CellError) => {
-    const criterion = criterionOf.get(cell.criterionId);
-    if (!criterion) return;
-    byQuestion.set(cell.questionId, errorCell(cell, criterion, error));
-    errors.cells += 1;
-    errors.byKind[error.kind] = (errors.byKind[error.kind] ?? 0) + 1;
-    if (errors.messages.length < 5 && !errors.messages.includes(error.message)) errors.messages.push(error.message);
+function dryRunAnalysis(resolved: ResolvedInput, planned: PlannedCell[], options: AnalyzeOptions): AnalysisResult {
+  const budget = budgetFor(options.capabilities ?? capabilitiesFor(undefined), 'dry-run', options.maxInputTokens ?? options.classify?.maxInputTokens);
+  const batches = budgetedBatches(resolved, budget, options.maxQuestions, planned);
+  return {
+    dryRun: true,
+    plan: estimatePlan(planned.length, batches.requests.length + batches.oversized.length),
+    questions: planned.map((cell) => ({
+      questionId: cell.questionId,
+      itemId: cell.itemId,
+      criterionId: cell.criterionId,
+      instructions: cell.question.instructions,
+      options: Object.keys(cell.question.criteria ?? {}),
+    })),
+    ranking: [],
+    cells: [],
+    coverage: [],
+    orphans: [],
+    review: [],
+    sensitivity: [],
+    usage: { ...EMPTY_USAGE },
   };
+}
 
-  // Answer what the cache already knows; only the rest is sent.
-  let pending = planned;
-  if (options.cache) {
-    pending = [];
-    for (const cell of planned) {
-      const hit = options.cache.get(cellCacheKey(transport, cell.question));
-      const criterion = criterionOf.get(cell.criterionId);
-      if (hit && criterion) {
-        byQuestion.set(cell.questionId, { ...mapCell(cell, criterion, { type: 'choice', choice: hit.choice, confidence: hit.confidence }), cached: true });
-        counters.cached += 1;
-      } else pending.push(cell);
-    }
-    if (counters.cached > 0) options.onProgress?.(counters.cached);
+function seedFromCache(
+  planned: PlannedCell[],
+  criterionOf: Map<string, AnalysisCriterion>,
+  byQuestion: Map<string, CellResult>,
+  transport: JevTransport,
+  cache: JudgementCache,
+  counters: { cached: number },
+): PlannedCell[] {
+  const pending: PlannedCell[] = [];
+  for (const cell of planned) {
+    const hit = cache.get(cellCacheKey(transport, cell.question));
+    const criterion = criterionOf.get(cell.criterionId);
+    if (hit && criterion) {
+      byQuestion.set(cell.questionId, { ...mapCell(cell, criterion, { type: 'choice', choice: hit.choice, confidence: hit.confidence }), cached: true });
+      counters.cached += 1;
+    } else pending.push(cell);
   }
+  return pending;
+}
 
-  const { requests, oversized } = budgetedBatches(resolved, transport.budget, options.maxQuestions, pending);
-  for (const cell of oversized) {
-    recordError(cell, {
-      kind: 'too_large',
-      message: `cell ${cell.questionId} needs ${batchChars(resolved, [cell])} characters on its own, over the ${transport.provider} request budget of ${transport.budget.maxChars}; it was not sent (decompose the subject)`,
-    });
-  }
+interface JudgeRuntime {
+  resolved: ResolvedInput;
+  transport: JevTransport;
+  criterionOf: Map<string, AnalysisCriterion>;
+  byQuestion: Map<string, CellResult>;
+  counters: { calls: number; questions: number; cached: number; attempts: number; retries: number };
+  errors: AnalysisErrors;
+  options: AnalyzeOptions;
+  fatal: { error: ClassifierUnavailableError | null };
+  recordError: (cell: PlannedCell, error: CellError) => void;
+}
 
+function createJudge(runtime: JudgeRuntime): (batch: PlannedCell[], request: BudgetedRequest) => Promise<void> {
+  const { resolved, transport, criterionOf, byQuestion, counters, errors, options, fatal, recordError } = runtime;
   const judge = async (batch: PlannedCell[], request: BudgetedRequest): Promise<void> => {
-    if (fatal) return;
+    if (fatal.error) return;
     const result = await transport.send(request);
     counters.calls += 1;
     counters.attempts += result.attempts ?? 1;
@@ -793,7 +782,7 @@ export async function analyze(options: AnalyzeOptions): Promise<AnalysisResult> 
       return;
     }
     if (kind === 'auth') {
-      fatal ??= new ClassifierUnavailableError(cleanMessage(result.errorMessage, 'credentials refused'), result.provider ?? transport.provider, result.model ?? transport.model);
+      fatal.error ??= new ClassifierUnavailableError(cleanMessage(result.errorMessage, 'credentials refused'), result.provider ?? transport.provider, result.model ?? transport.model);
       return;
     }
     if (kind !== null) {
@@ -814,9 +803,50 @@ export async function analyze(options: AnalyzeOptions): Promise<AnalysisResult> 
     }
     options.onProgress?.(counters.questions + counters.cached);
   };
+  return judge;
+}
 
+export async function analyze(options: AnalyzeOptions): Promise<AnalysisResult> {
+  const resolved = resolveInput(options.input);
+  const planned = planCells(resolved);
+  if (options.dryRun) return dryRunAnalysis(resolved, planned, options);
+
+  const classify = options.classify;
+  if (!classify) throw new Error('analysis requires a classifier unless --dry-run');
+  const transport = transportFor(classify, options);
+  const criterionOf = new Map(resolved.criteria.map((criterion) => [criterion.id, criterion]));
+  const byQuestion = new Map<string, CellResult>();
+  const counters = { calls: 0, questions: 0, cached: 0, attempts: 0, retries: 0 };
+  const errors: AnalysisErrors = { cells: 0, byKind: {}, messages: [] };
+  const fatal: { error: ClassifierUnavailableError | null } = { error: null };
+
+  const recordError = (cell: PlannedCell, error: CellError) => {
+    const criterion = criterionOf.get(cell.criterionId);
+    if (!criterion) return;
+    byQuestion.set(cell.questionId, errorCell(cell, criterion, error));
+    errors.cells += 1;
+    errors.byKind[error.kind] = (errors.byKind[error.kind] ?? 0) + 1;
+    if (errors.messages.length < 5 && !errors.messages.includes(error.message)) errors.messages.push(error.message);
+  };
+
+  // Answer what the cache already knows; only the rest is sent.
+  let pending = planned;
+  if (options.cache) {
+    pending = seedFromCache(planned, criterionOf, byQuestion, transport, options.cache, counters);
+    if (counters.cached > 0) options.onProgress?.(counters.cached);
+  }
+
+  const { requests, oversized } = budgetedBatches(resolved, transport.budget, options.maxQuestions, pending);
+  for (const cell of oversized) {
+    recordError(cell, {
+      kind: 'too_large',
+      message: `cell ${cell.questionId} needs ${batchChars(resolved, [cell])} characters on its own, over the ${transport.provider} request budget of ${transport.budget.maxChars}; it was not sent (decompose the subject)`,
+    });
+  }
+
+  const judge = createJudge({ resolved, transport, criterionOf, byQuestion, counters, errors, options, fatal, recordError });
   await pool(requests.map(({ cells, request }) => () => judge(cells, request)), transport.capabilities.maxConcurrency);
-  if (fatal) throw fatal;
+  if (fatal.error) throw fatal.error;
 
   // Cells keep input order whatever order the batches answered in.
   const cells = planned.map((cell) => byQuestion.get(cell.questionId)).filter((cell): cell is CellResult => cell !== undefined);
