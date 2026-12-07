@@ -16,6 +16,7 @@ import { readLedger } from './adr-ledger.ts';
 import type { GateClassifier } from './worker.ts';
 import type { Ticket, TicketAdapter, TicketQuery } from './tickets.ts';
 import { defaultBase, runAdrCli } from './adr-cli.ts';
+import { compactDocument } from './adr-cli-check.ts';
 
 const ADR = [
   '---',
@@ -171,7 +172,13 @@ function recordingClassifier(choice: string): {classify: GateClassifier; questio
     questions: () => seen.join('\n'),
     classify: async ({questions}) => {
       seen.push(...Object.values(questions).map((question) => question.instructions));
-      return {answers: Object.fromEntries(Object.keys(questions).map((id) => [id, {type: 'choice', choice, confidence: 0.95}]))};
+      // #318: a relevance (yes/no) question gets "yes"; an option outside the scale is a malformed answer.
+      return {answers: Object.fromEntries(Object.entries(questions).map(([id, question]) => {
+        const options = Object.keys(question.criteria ?? {});
+        if (options.includes('yes') && !options.includes(choice)) return [id, {type: 'choice', choice: 'yes', confidence: 0.95}];
+        // A real uncertain judgement is a valid option given with low confidence.
+        return [id, choice === 'uncertain' ? {type: 'choice', choice: 'conforms', confidence: 0.3} : {type: 'choice', choice, confidence: 0.95}];
+      }))};
     },
   };
 }
@@ -542,7 +549,10 @@ test('#312: an uncertain override does not clear a contradicts finding', async (
   const root = seed(test);
   await implementationCheckWith(root, ['src/a.ts'], 'uncertain');
   await decide(root, ['--adr', 'ADR-0001', '--rule', 'R1', '--override', '--reason', 'accepted risk']);
-  await implementationCheckWith(root, ['src/a.ts'], 'contradicts');
+  // A fresh judgement: the cache would replay the first run's low-confidence answer.
+  await runAdrCli(['check', '--stage', 'implementation', '--no-cache'], {
+    cwd: root, classify: recordingClassifier('contradicts').classify, git: fakeGit(['src/a.ts']), stdout: capture().stdout, stderr: capture().stdout,
+  });
   assert.equal(latest(root).findings[0]?.cleared, false);
 });
 
@@ -1404,67 +1414,69 @@ test('an implementation check prints ADR and cell progress on stderr', async () 
 test('progress output keeps --json stdout parseable', async () => {
   const root = seed(test);
   const {out} = await largeCheck(root, {progressIntervalMs: 0}, ['--json']);
-  assert.equal(JSON.parse(out).gate.checked, 120);
+  assert.equal(JSON.parse(out).gate.providerErrors.cells, 114);
 });
 
-test('an inconclusive mostly-unscored check keeps every finding in a compact latest.json', async () => {
+test('#318: a mostly-unanswered check is inconclusive for malformed answers, not NO_DISCRIMINATION', async () => {
   const root = seed(test);
-  await largeCheck(root);
-  const document = latest(root);
-  assert.deepEqual(
-    {compact: document.compact, findings: document.findings.length, scored: document.summary.scored, unscored: document.summary.unscored},
-    {compact: true, findings: 120, scored: 6, unscored: 114},
-  );
+  const {err} = await largeCheck(root);
+  assert.match(err, /malformed/);
 });
 
-test('a compacted latest.json keeps every finding under its original id', async () => {
+test('#318: a mostly-unanswered check reports only its answered cells as findings', async () => {
   const root = seed(test);
   await largeCheck(root);
-  assert.equal(latest(root).findings[20].id, 'F21');
+  assert.deepEqual(latest(root).findings.map((finding: any) => finding.probability), [0.3, 0.3, 0.3, 0.3, 0.3, 0.3]);
 });
 
-test('a compacted latest.json slims unscored findings to the decide fields', async () => {
-  const root = seed(test);
-  await largeCheck(root);
-  assert.deepEqual(Object.keys(latest(root).findings[1]).sort(), [
-    'adrHash', 'adrId', 'cleared', 'confidence', 'evidence', 'id', 'location', 'probability', 'ruleId', 'stage', 'subject', 'target', 'verdict',
+/** #291: a gate document with `unscored` null-probability findings after `scored` low-confidence ones. */
+function syntheticDocument(scored: number, unscored: number) {
+  const finding = (index: number, probability: number | null) => ({
+    id: `F${index + 1}`, adrId: 'ADR-0001', ruleId: 'R1', rule: 'Source changes stay within the approved tree.',
+    target: `src/file-${index}.ts`, verdict: 'uncertain' as const, probability, confidence: null, adrHash: 'sha256:abc',
+    decision: null, lapsed: null, carried: null, cleared: false, stage: 'implementation' as const, subject: 'HEAD',
+    rationale: 'x'.repeat(400), evidence: {startLine: 1, endLine: 2},
+  });
+  const findings = [
+    ...Array.from({length: scored}, (_, index) => finding(index, 0.3)),
+    ...Array.from({length: unscored}, (_, index) => finding(scored + index, null)),
+  ];
+  const gate = {gate: 'enforce', blocked: false, findings, checked: findings.length, skipped: [], inconclusive: true,
+    discrimination: {checked: findings.length, uncertain: findings.length, ratio: 1, noDiscrimination: true, notApplicable: 0}} as any;
+  return {stage: 'implementation' as const, at: '2026-06-01T12:00:00.000Z', gate, findings};
+}
+
+test('#291: a compacted document keeps every finding under its original id', () => {
+  assert.equal((compactDocument(syntheticDocument(6, 114))!.findings as any[])[20].id, 'F21');
+});
+
+test('#291: a compacted document slims unscored findings to the decide fields', () => {
+  assert.deepEqual(Object.keys((compactDocument(syntheticDocument(6, 114))!.findings as any[])[10]).sort(), [
+    'adrHash', 'adrId', 'cleared', 'confidence', 'evidence', 'id', 'probability', 'ruleId', 'stage', 'subject', 'target', 'verdict',
   ]);
 });
 
-test('a compacted latest.json keeps the rule text of a scored finding', async () => {
-  const root = seed(test);
-  await largeCheck(root);
-  assert.equal(latest(root).findings[0].rule, 'Source changes stay within the approved tree.');
+test('#291: a compacted document keeps the rule text of a scored finding', () => {
+  assert.equal((compactDocument(syntheticDocument(6, 114))!.findings as any[])[0].rule, 'Source changes stay within the approved tree.');
 });
 
-test('decide records a ledger line for a slimmed unscored finding of a compacted check', async () => {
+test('#291: a compact document is less than half the size of the full document for a large run', () => {
+  const document = syntheticDocument(6, 194);
+  const full = Buffer.byteLength(JSON.stringify(document, null, 2));
+  const compact = Buffer.byteLength(JSON.stringify(compactDocument(document), null, 2));
+  assert.ok(compact < full / 2, `compact ${compact} bytes vs full ${full} bytes`);
+});
+
+test('#291: decide records a ledger line for a slimmed unscored finding of a compacted latest.json', async () => {
   const root = seed(test);
-  await largeCheck(root);
-  const code = await runAdrCli(['decide', 'F2', '--override', '--reason', 'generated scaffolding'], {
-    cwd: root,
-    git: fakeGit(),
-    stdout: capture().stdout,
-  });
+  mkdirSync(join(root, '.delivery', 'adr-check'), {recursive: true});
+  writeFileSync(join(root, '.delivery', 'adr-check', 'latest.json'), JSON.stringify(compactDocument(syntheticDocument(1, 3))));
+  const code = await runAdrCli(['decide', 'F2', '--override', '--reason', 'generated scaffolding'], {cwd: root, git: fakeGit(), stdout: capture().stdout});
   const entry = readLedger(root)[0];
   assert.deepEqual(
     {code, adrId: entry?.adrId, ruleId: entry?.ruleId, target: entry?.target, verdict: entry?.verdict, probability: entry?.probability},
     {code: 0, adrId: 'ADR-0001', ruleId: 'R1', target: 'src/file-1.ts', verdict: 'uncertain', probability: null},
   );
-});
-
-test('a compact latest.json is less than half the size of the full document for a large run', async () => {
-  const root = seed(test);
-  const {out} = await largeCheck(root, {git: fakeGit(manyFiles(200))}, ['--json']);
-  const full = Buffer.byteLength(out);
-  const compact = Buffer.byteLength(readFileSync(join(root, '.delivery', 'adr-check', 'latest.json'), 'utf8'));
-  process.stdout.write(`# compact latest.json: ${compact} of ${full} bytes (${Math.round((compact / full) * 100)}%)\n`);
-  assert.ok(compact < full / 2, `compact ${compact} bytes vs full ${full} bytes`);
-});
-
-test('a compacted check still prints every finding on --json stdout', async () => {
-  const root = seed(test);
-  const {out} = await largeCheck(root, {}, ['--json']);
-  assert.equal(JSON.parse(out).findings.length, 120);
 });
 
 test('an implementation check skips a generated file by default', async () => {
