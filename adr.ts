@@ -137,9 +137,29 @@ export function adrDiscoveryMessage(discovery: AdrDiscovery, config?: AdrPattern
 
 export type AdrStatus = 'proposed' | 'accepted' | 'superseded' | 'deprecated';
 
+/** ADR 0019: one example that follows the rule and one that breaks it. */
+export interface AdrRuleExamples {
+  conforms: string;
+  contradicts: string;
+}
+
+/** ADR 0019: a deterministic check a rule compiles to; it runs with no model. */
+export type CompiledCheck =
+  | {kind: 'forbid_import'; module: string; paths?: string[]}
+  | {kind: 'require_import'; module: string; paths?: string[]}
+  | {kind: 'forbid_pattern'; pattern: string; flags?: string; paths?: string[]}
+  | {kind: 'require_pattern'; pattern: string; flags?: string; paths?: string[]}
+  | {kind: 'name_pattern'; target: 'file' | 'function' | 'class'; pattern: string; paths?: string[]};
+
 export interface AdrRule {
   id: string;
   text: string;
+  /** ADR 0019: canary examples the judge must tell apart before the rule is checked. */
+  examples?: AdrRuleExamples;
+  /** ADR 0019: deterministic checks run before the judge. */
+  checks?: CompiledCheck[];
+  /** ADR 0019: the checks fully express the rule, so all passing means conforms. */
+  complete?: boolean;
 }
 
 export interface Adr {

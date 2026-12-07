@@ -47,7 +47,18 @@ export interface AdrConfig {
   excludeDefaults?: boolean;
   /** #291: above this many planned per-file cells, path-scoped pairs go through the lexical pre-filter. Default 500. */
   prefilterCells?: number;
+  /** ADR 0019: judge each rule's examples first and skip rules the judge cannot tell apart. Default true. */
+  calibrate?: boolean;
+  /** ADR 0019: run a rule's deterministic checks before the judge. Default true. */
+  compiled?: boolean;
+  /** ADR 0019: how (rule, subject) pairs are selected before conformance. Default auto. */
+  pairSelection?: AdrPairSelection;
+  /** ADR 0019: above this many pairs, auto selection runs subject-major (reverse). Default 400. */
+  reverseThreshold?: number;
 }
+
+export type AdrPairSelection = 'auto' | 'relevance' | 'reverse' | 'off';
+const PAIR_SELECTIONS: ReadonlySet<AdrPairSelection> = new Set(['auto', 'relevance', 'reverse', 'off']);
 
 /**
  * #291: generated, vendored, build-output and lock files. An ADR rule judged
@@ -260,6 +271,19 @@ function optionalFilePattern(block: Record<string, unknown>): string | undefined
   return block.filePattern;
 }
 
+/** ADR 0019: calibrate, compiled, pairSelection, reverseThreshold. */
+function parseCalibrationFields(block: Record<string, unknown>, config: AdrConfig): void {
+  const calibrate = optionalBooleanField(block, 'calibrate', 'adr.calibrate must be a boolean');
+  if (calibrate !== undefined) config.calibrate = calibrate;
+  const compiled = optionalBooleanField(block, 'compiled', 'adr.compiled must be a boolean');
+  if (compiled !== undefined) config.compiled = compiled;
+  if (block.pairSelection !== undefined) {
+    config.pairSelection = enumField(block, 'pairSelection', PAIR_SELECTIONS, 'adr.pairSelection must be one of auto, relevance, reverse, off');
+  }
+  const reverseThreshold = optionalNumberField(block, 'reverseThreshold', 0, null, 'adr.reverseThreshold must be a non-negative number');
+  if (reverseThreshold !== undefined) config.reverseThreshold = reverseThreshold;
+}
+
 /** Validate one `adr` block into its typed configuration. */
 function parseAdrBlock(block: Record<string, unknown>): AdrConfig {
   const config: AdrConfig = {
@@ -283,6 +307,7 @@ function parseAdrBlock(block: Record<string, unknown>): AdrConfig {
   if (excludeDefaults !== undefined) config.excludeDefaults = excludeDefaults;
   const prefilterCells = optionalNumberField(block, 'prefilterCells', 0, null, 'adr.prefilterCells must be a non-negative number');
   if (prefilterCells !== undefined) config.prefilterCells = prefilterCells;
+  parseCalibrationFields(block, config);
   return config;
 }
 

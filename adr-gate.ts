@@ -62,6 +62,7 @@ import {
   type JudgementCache,
 } from './matrix-analyze.ts';
 import type { GateClassifier } from './worker.ts';
+import { prepareRules, type CalibrationSummary, type CompiledSummary, type PairSelectionSummary, type PreparedRules, type RuleSubjects } from './adr-gate-prepare.ts';
 import { systemClock, type Clock } from './clock.ts';
 
 /** ADR 0018 R3/R10: one subject of a stage, treated as untrusted data. */
@@ -173,6 +174,12 @@ export interface AdrGateResult {
   estimate?: GateEstimate;
   /** #308: the transport's own counts: requests, attempts, retries, failed attempts by kind, waiting. */
   transport?: {requests: number; attempts: number; retries: number; failedAttempts: Partial<Record<ProviderErrorKind, number>>; waitedMs: number};
+  /** ADR 0019: canary calibration; uncheckable rules were not judged and never block. */
+  calibration?: CalibrationSummary;
+  /** ADR 0019: pairs decided by deterministic checks with no model call. */
+  compiled?: CompiledSummary;
+  /** ADR 0019: pairs considered and kept by relevance or reverse selection. */
+  pairSelection?: PairSelectionSummary;
 }
 
 export interface RunAdrGateOptions {
@@ -1035,6 +1042,7 @@ interface GatePlan {
   decomposedPairs: number;
   estimate: GateEstimate | undefined;
   readSource: (path: string) => string | null;
+  prepared: PreparedRules;
 }
 
 interface GateJudgement {
@@ -1108,15 +1116,26 @@ async function planGate(run: GateRun, adrs: Adr[], gateSubjects: GateSubject[], 
   const classify = opts.classify;
   const languageDropped = {pairs: 0};
   const budget = classify ? transportFor(classify).budget : budgetFor(capabilitiesFor(undefined), 'none');
-  const plans: {plan: RulePlan; adrIndex: number}[] = [];
+  const ruleSubjects: RuleSubjects[] = [];
   for (const [index, entry] of work.entries()) {
     const adrHash = adrTextHash(entry.adr);
+    const forced = new Set(entry.forced.keys());
     for (const rule of entry.adr.rules) {
       const subjects = languageScoped(entry, rule, prefilterEnabled, languageDropped);
-      if (subjects.length === 0) continue;
-      plans.push({plan: planRule(entry.adr, rule, adrHash, subjects, budget, readSource), adrIndex: index});
+      if (subjects.length > 0) ruleSubjects.push({adr: entry.adr, rule, adrHash, subjects, forced, adrIndex: index});
     }
   }
+  // ADR 0019: calibration, compiled checks and pair selection before any conformance call.
+  const prepared = await prepareRules(ruleSubjects, {
+    config: opts.config,
+    ...(classify ? {classify} : {}),
+    ...(opts.deps ? {deps: opts.deps} : {}),
+    ...(opts.cache ? {cache: opts.cache} : {}),
+    question: subjectQuestion,
+    readSource,
+    selectionOff: opts.relevance === false,
+  });
+  const plans = prepared.rules.map((entry) => ({plan: planRule(entry.adr, entry.rule, entry.adrHash, entry.subjects, budget, readSource), adrIndex: entry.adrIndex}));
   const languageFiltered = languageDropped.pairs > 0 ? {pairs: languageDropped.pairs, cells: languageDropped.pairs} : null;
   const cells = plans.reduce((total, {plan}) => total + plan.bySubject.length + plan.failed.length, 0);
   const unitCells = plans.reduce((total, {plan}) => total + plan.input.criteria!.length, 0);
@@ -1134,7 +1153,7 @@ async function planGate(run: GateRun, adrs: Adr[], gateSubjects: GateSubject[], 
     decomposed: decomposedPairs,
     ...(estimate ? {estimate} : {}),
   });
-  return {plans, work, prefilter, languageFiltered, symbolsDropped, retrieved, cells, unitCells, decomposedPairs, estimate, readSource};
+  return {plans, work, prefilter, languageFiltered, symbolsDropped, retrieved, cells, unitCells, decomposedPairs, estimate, readSource, prepared};
 }
 
 /** Judge every planned rule, keeping findings in plan order. */
@@ -1159,8 +1178,29 @@ async function judgeGate(run: GateRun, plan: GatePlan, errors: ErrorTally): Prom
     } : undefined);
     checked += judged;
   }), limit);
+  run.findings.push(...compiledFindings(run, plan.prepared));
   for (const list of perPlan) run.findings.push(...list);
+  tally.conforms += plan.prepared.compiledConforms;
+  checked += plan.prepared.violations.length + plan.prepared.compiledConforms;
   return {checked, levels, tally};
+}
+
+/** ADR 0019: a compiled-check violation is a certain contradiction with its evidence lines. */
+function compiledFindings(run: GateRun, prepared: PreparedRules): AdrGateFinding[] {
+  return prepared.violations.map(({entry, subject, outcome}) => {
+    const evidence = {startLine: outcome.startLine, endLine: outcome.endLine};
+    return cellFinding(run, {
+      adr: entry.adr,
+      rule: entry.rule,
+      adrHash: entry.adrHash,
+      target: subject.target,
+      cell: {probability: 1, confidence: 'high'},
+      verdict: 'contradicts',
+      location: {level: 'file', file: outcome.file, startLine: outcome.startLine, endLine: outcome.endLine},
+      evidence,
+      rationale: `Compiled check ${outcome.check.kind} failed in ${outcome.file} lines ${outcome.startLine}-${outcome.endLine}: ${outcome.message}`,
+    });
+  });
 }
 
 /** Build the public result, including skipped reasons, advisory notes and discrimination over applicable cells. */
@@ -1250,6 +1290,9 @@ function finalizeGate(
     ...(providerErrors ? {providerErrors} : {}),
     ...(plan.estimate ? {estimate: plan.estimate} : {}),
     ...(stats ? {transport: {requests: stats.requests, attempts: stats.attempts, retries: stats.retries, failedAttempts: stats.failedAttempts, waitedMs: stats.waitedMs}} : {}),
+    ...(plan.prepared.calibration ? {calibration: plan.prepared.calibration} : {}),
+    ...(plan.prepared.compiled ? {compiled: plan.prepared.compiled} : {}),
+    ...(plan.prepared.pairSelection ? {pairSelection: plan.prepared.pairSelection} : {}),
   };
 }
 
@@ -1440,6 +1483,27 @@ function uncertainRollup(findings: readonly AdrGateFinding[]): {adrId: string; f
 }
 
 /** Render a review table followed by the gate's final BLOCKED or PASS line. */
+/** ADR 0019: calibration, compiled checks and pair selection, for the report. */
+function calibrationLines(result: AdrGateResult): string[] {
+  const lines: string[] = [];
+  const calibration = result.calibration;
+  if (calibration && calibration.uncheckable.length > 0) {
+    lines.push('', '### Not checkable as written', '', 'The judge could not tell these rules\' examples apart, so they were not judged. Rewrite the rule or its examples.', '', '| ADR/rule | Reason |', '| --- | --- |');
+    for (const entry of calibration.uncheckable) lines.push(`| ${cell(`${entry.adrId}/${entry.ruleId}`)} | ${cell(entry.reason)} |`);
+  }
+  if (calibration && calibration.calibrated + calibration.uncheckable.length + calibration.errors > 0) {
+    lines.push('', `Calibration: ${calibration.calibrated} calibrated, ${calibration.uncheckable.length} not checkable, ${calibration.uncalibrated} without examples, ${calibration.errors} errors.`);
+  }
+  if (result.compiled) {
+    lines.push('', `Compiled checks: ${result.compiled.contradicts} contradicted, ${result.compiled.conforms} conformed, ${result.compiled.undecided} left to the judge (no model call for decided pairs).`);
+  }
+  const selection = result.pairSelection;
+  if (selection && selection.mode !== 'off') {
+    lines.push('', `Pair selection (${selection.mode}): ${selection.kept} of ${selection.considered} rule/subject pairs judged; ${selection.irrelevant + selection.reverse} untouched by the change${selection.failed > 0 ? `; ${selection.failed} selection calls failed and their pairs were kept` : ''}.`);
+  }
+  return lines;
+}
+
 export function renderGateMarkdown(result: AdrGateResult): string {
   const lines = [
     '| ADR/rule | Target | Verdict | Probability | Lines | Decision |',
@@ -1483,6 +1547,7 @@ export function renderGateMarkdown(result: AdrGateResult): string {
       `Symbol-filtered: ${symbols.pairs} ADR/file pair${symbols.pairs === 1 ? '' : 's'} were not judged because no changed symbol matched applies_to.symbols.`,
     );
   }
+  lines.push(...calibrationLines(result));
   if (result.units && result.units.decomposedPairs > 0) {
     const levels = Object.entries(result.units.levels).filter(([, count]) => count > 0).map(([level, count]) => `${count} ${level}`).join(', ');
     lines.push('', `Decomposed: ${result.units.decomposedPairs} rule/subject pair${result.units.decomposedPairs === 1 ? ' was' : 's were'} too large for one request and judged in units (${levels}); nothing was truncated.`);
