@@ -1,0 +1,473 @@
+{
+  "metadata": {
+    "title": "Junior 0.23.0: a trustworthy ADR gate, smoother handoffs, structural gate open",
+    "issues": [
+      305,
+      306,
+      307,
+      308,
+      310,
+      311,
+      312,
+      313
+    ],
+    "base": "origin/dev 8e608bd (0.22.0 + #309)",
+    "branch": "integration/0.23.0",
+    "structureos_baseline": "dev 8e608bd: gate CLOSED, 11 failures (adr-cli.ts god file; runAdrGate, cellFinding, createJevTransport, matrix-analyze analyze, routing-config parseArgs; complexity risk in adr-config.ts, adr-gate.ts, pi-guard.ts)",
+    "decisions": [
+      "2026-12-07 owner: every ADR issue (#308 #310 #311 #312 #313) and all their follow-ups ship in 0.23.0; #311 is the full migration (L-CFG plus L-CFG-READERS), not ADR-only",
+      "2026-12-07 owner: SPEND cap $20 for live Jev calls in GATE, spent only through Junior"
+    ]
+  },
+  "deliverables": [
+    {
+      "id": "C",
+      "owned_files": [
+        ".cpm-planner/plans/junior-0.23.0/contract.md",
+        "project-config.ts"
+      ],
+      "prerequisites": [],
+      "estimate": {
+        "optimistic": 1,
+        "likely": 1.5,
+        "pessimistic": 2.5
+      },
+      "earning_rule": "zero_hundred",
+      "metadata": {
+        "owner": "manager",
+        "contract": true,
+        "artifact": "contract.md with one section per lane, plus a landed project-config.ts seam on integration/0.23.0. The contract fixes: (1) the decision-scoping semantics for #312 (a non-standing decision binds to the check id, stage and verdict it was recorded for; revoke is an append-only `junior adr decide --revoke <adrd-id> --by owner` entry, so adr-cli.ts dispatch does not change); (2) AdrGateResult additions: skippedReasons [{id, reason}] next to the unchanged skipped string list (#313), plus finding rationale and evidence {startLine, endLine} (#310.2); (3) the ADR front matter field for symbol scope (applies_to.symbols) that the rule lane parses and the gate lane pre-filters on; (4) readProjectConfig(root) -> {config, sources} merging delivery.config.json under delivery.local.json key by key, landed as a seam that reads only the committed file, and which settings writers target which file; (5) the per-file lock semantics for isolation none (#306); (6) the specific-assumption shape for the #307 clarify.",
+        "boundary_reason": "Seven lanes edit disjoint files but share three seams (gate result shape, ADR front matter scope, config loader); pinning them first is what lets the lanes run in parallel"
+      }
+    },
+    {
+      "id": "L-DEC",
+      "owned_files": [
+        "adr-ledger.ts",
+        "adr-ledger.test.ts",
+        "adr-cli-decide.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "C",
+          "kind": "interface",
+          "consumes": "decision-scoping semantics and the revoke entry shape (contract section 1)"
+        }
+      ],
+      "estimate": {
+        "optimistic": 2,
+        "likely": 3,
+        "pessimistic": 5
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "owner": "agent",
+        "issues": [
+          "#312"
+        ],
+        "artifact": "#312: a non-standing override clears only the check, stage and verdict it was recorded for; a decision recorded for uncertain never clears contradicts; `adr decide --revoke` appends a revocation that activeDecision honours; old ledger entries without a check id stay readable but stop matching later checks (or match by a documented rule)",
+        "verify": "node --env-file=test.env --test adr-ledger.test.ts"
+      }
+    },
+    {
+      "id": "L-GATE",
+      "owned_files": [
+        "adr-gate.ts",
+        "adr-gate.test.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "C",
+          "kind": "interface",
+          "consumes": "AdrGateResult additions and the applies_to.symbols field (contract sections 2-3)"
+        }
+      ],
+      "estimate": {
+        "optimistic": 3,
+        "likely": 4,
+        "pessimistic": 6
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "owner": "agent",
+        "issues": [
+          "#313",
+          "#310"
+        ],
+        "artifact": "adr-gate.ts: non-accepted ADRs reported in skippedReasons with their status, with an advisory note when their applies_to matches (#313); rationale and evidence lines on every finding (#310.2); NO_DISCRIMINATION and the uncertain ratio computed over applicable cells only, uncertain listed only in the 0.4-0.6 band or rolled up per (ADR, file) (#310.5); the pre-filter honours applies_to.symbols (#310.4); gate.skipped no longer lists ADRs that produced findings (#310.6). runAdrGate split into an orchestrator under 100 lines and cellFinding under 7 parameters, closing their StructureOS failures",
+        "verify": "node --env-file=test.env --test adr-gate.test.ts; StructureOS scan_changed_files on adr-gate.ts shows no failure"
+      }
+    },
+    {
+      "id": "L-RULE",
+      "owned_files": [
+        "adr.ts",
+        "adr.test.ts",
+        "adr-units.ts",
+        "adr-units.test.ts",
+        "adr-foreign.ts",
+        "adr-foreign.test.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "C",
+          "kind": "interface",
+          "consumes": "applies_to.symbols front matter field (contract section 3)"
+        }
+      ],
+      "estimate": {
+        "optimistic": 2,
+        "likely": 3,
+        "pessimistic": 4.5
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "owner": "agent",
+        "issues": [
+          "#310"
+        ],
+        "artifact": "Rule text sent to the judge is the full Decision section, or the table or sentence that matches the rule, never a fixed ~500-character prefix (#310.1); applies_to.symbols parsed and validated; C# symbol units (class, method, property) produced, and unit labels never cut mid-token (#310.6)",
+        "verify": "node --env-file=test.env --test adr.test.ts adr-foreign.test.ts adr-units.test.ts"
+      }
+    },
+    {
+      "id": "L-CFG",
+      "owned_files": [
+        "project-config.ts",
+        "project-config.test.ts",
+        "adr-config.ts",
+        "adr-config.test.ts",
+        "adr-change.ts",
+        "adr-change.test.ts",
+        "setup-init.ts",
+        "setup-init.test.ts",
+        "setup-doctor.ts",
+        "doctor.test.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "C",
+          "kind": "interface",
+          "consumes": "readProjectConfig seam and the committed/local split of settings (contract section 4)"
+        }
+      ],
+      "estimate": {
+        "optimistic": 3,
+        "likely": 4,
+        "pessimistic": 6
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "owner": "agent",
+        "issues": [
+          "#311",
+          "#310"
+        ],
+        "artifact": "#311: readProjectConfig merges delivery.config.json under delivery.local.json key by key and reports each value's source; `junior init` gitignores delivery.local.json; `junior doctor` shows which file supplied each adr.* value and warns when a git worktree has no config. #310.3: openapi-generator output is excluded by its generator header and by default globs, and exclude globs accept {a,b} braces. readAdrConfig decomposed so adr-config.ts loses its StructureOS complexity-risk failure",
+        "verify": "node --env-file=test.env --test project-config.test.ts adr-config.test.ts adr-change.test.ts setup-init.test.ts doctor.test.ts"
+      }
+    },
+    {
+      "id": "L-CFG-READERS",
+      "owned_files": [
+        "roster.ts",
+        "data-policy.ts",
+        "matrix-defaults.ts",
+        "model-cli.ts",
+        "land.ts",
+        "plan-junior.ts",
+        "setup-env.ts",
+        "admission.ts",
+        "codemap.ts",
+        "compact-prs.ts",
+        "review-queue.ts",
+        "tickets.ts",
+        "worker-contract.ts",
+        "worker-outcome.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "C",
+          "kind": "interface",
+          "consumes": "readProjectConfig(root) signature and which writers target which file (contract section 4)"
+        }
+      ],
+      "estimate": {
+        "optimistic": 2,
+        "likely": 3,
+        "pessimistic": 4.5
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "owner": "agent",
+        "issues": [
+          "#311"
+        ],
+        "artifact": "Every delivery.config.json reader in these files goes through readProjectConfig, so a value in delivery.local.json takes effect everywhere; settings writers (model-cli writeApproved and others named by the contract) write to the file the contract assigns; behaviour with only delivery.config.json present is unchanged",
+        "verify": "focused tests of each touched module (roster, data-policy, matrix-defaults, model-cli, land, plan-junior, admission, codemap, compact-prs, review-queue, tickets, worker-contract)"
+      }
+    },
+    {
+      "id": "L-HOP",
+      "owned_files": [
+        "hop-context.ts",
+        "hop-context.test.ts",
+        "tools/tools-call.ts",
+        "tools/tools-cli.ts",
+        "tools/tools-call.test.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "C",
+          "kind": "interface",
+          "consumes": "readProjectConfig seam for configuredHop (contract section 4)"
+        }
+      ],
+      "estimate": {
+        "optimistic": 1,
+        "likely": 1.5,
+        "pessimistic": 2.5
+      },
+      "earning_rule": "zero_hundred",
+      "metadata": {
+        "owner": "agent",
+        "issues": [
+          "#305"
+        ],
+        "artifact": "#305: `junior tools call --hop <path>` and a JUNIOR_HOP env var select a hop; hop discovery ignores .delivery/recovery/**; the 'Multiple nested Hops' message names the option that works for the command that raised it",
+        "verify": "node --env-file=test.env --test hop-context.test.ts tools/tools-call.test.ts"
+      }
+    },
+    {
+      "id": "L-LOCK",
+      "owned_files": [
+        "isolation.ts",
+        "isolation.test.ts",
+        "lock-holder.ts",
+        "worker-preflight.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "C",
+          "kind": "interface",
+          "consumes": "per-file lock semantics for isolation none (contract section 5)"
+        }
+      ],
+      "estimate": {
+        "optimistic": 2,
+        "likely": 3,
+        "pessimistic": 5
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "owner": "agent",
+        "issues": [
+          "#306"
+        ],
+        "artifact": "#306: concurrent isolation-none handoffs with disjoint owned_files run together (the lock is scoped to owned files, an overlap still refuses and names the holder); a failed start removes its lock and partial run directory; a lock whose holder pid is dead is reclaimed",
+        "verify": "node --env-file=test.env --test isolation.test.ts"
+      }
+    },
+    {
+      "id": "L-JEV",
+      "owned_files": [
+        "worker-gates.ts",
+        "worker-gates.test.ts",
+        "clarify.ts",
+        "clarify.test.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "C",
+          "kind": "interface",
+          "consumes": "specific-assumption clarify shape (contract section 6) and readProjectConfig for the Jev readers"
+        }
+      ],
+      "estimate": {
+        "optimistic": 1.5,
+        "likely": 2,
+        "pessimistic": 3.5
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "owner": "agent",
+        "issues": [
+          "#307"
+        ],
+        "artifact": "#307: under jev enforce, a blocking_assumptions clarify blocks only when it names a specific assumption that cites contract text; a generic one is downgraded to advisory and recorded as such; readProjectJevProvider and readProjectJevLimits read through readProjectConfig",
+        "verify": "node --env-file=test.env --test worker-gates.test.ts clarify.test.ts"
+      }
+    },
+    {
+      "id": "L-STRUCT",
+      "owned_files": [
+        "adr-cli.ts",
+        "adr-cli-check.ts",
+        "adr-cli-scope.ts",
+        "jev-transport.ts",
+        "matrix-analyze.ts",
+        "routing-config.ts",
+        "pi-guard.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "C",
+          "kind": "interface",
+          "consumes": "the rule that adr-cli.ts dispatch and the jev-transport API stay unchanged (contract), and readProjectConfig for routing-config"
+        }
+      ],
+      "estimate": {
+        "optimistic": 3,
+        "likely": 4,
+        "pessimistic": 6
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "owner": "agent",
+        "artifact": "Behaviour-preserving decomposition that closes the remaining StructureOS failures: adr-cli.ts split by subcommand into adr-cli-check.ts and adr-cli-scope.ts (no longer a god-file failure); createJevTransport, matrix-analyze analyze and routing-config parseArgs under the length and nesting limits; pi-guard.ts complexity risk cleared. No exported name or CLI output changes",
+        "verify": "node --env-file=test.env --test adr-cli.test.ts matrix-analyze.test.ts routing-config.test.ts pi-guard.test.ts gateway.test.ts; StructureOS scan_changed_files shows no failure on the touched files"
+      }
+    },
+    {
+      "id": "CAND",
+      "owned_files": [
+        "package.json",
+        "package-lock.json",
+        "CHANGELOG.md",
+        "README.md",
+        "docs/adr-support.md",
+        "docs/getting-started.md",
+        "docs/runtime.md",
+        "docs/tools.md",
+        "skills/junior/SKILL.md"
+      ],
+      "prerequisites": [
+        {
+          "id": "L-DEC",
+          "consumes": "#312 scoped decisions and revoke"
+        },
+        {
+          "id": "L-GATE",
+          "consumes": "#313/#310 gate result, ratio and pre-filter changes"
+        },
+        {
+          "id": "L-RULE",
+          "consumes": "#310 full rule text and symbol units"
+        },
+        {
+          "id": "L-CFG",
+          "consumes": "#311 layered config, doctor provenance and #310 generated-file excludes"
+        },
+        {
+          "id": "L-CFG-READERS",
+          "consumes": "readers migrated to readProjectConfig"
+        },
+        {
+          "id": "L-HOP",
+          "consumes": "#305 hop selection"
+        },
+        {
+          "id": "L-LOCK",
+          "consumes": "#306 per-file locks"
+        },
+        {
+          "id": "L-JEV",
+          "consumes": "#307 specific-assumption clarify"
+        },
+        {
+          "id": "L-STRUCT",
+          "consumes": "structural decompositions"
+        }
+      ],
+      "estimate": {
+        "optimistic": 1.5,
+        "likely": 2,
+        "pessimistic": 3.5
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "owner": "manager",
+        "artifact": "integration/0.23.0 with every lane merged and built once: version 0.23.0, new test files added to the package.json test list, CHANGELOG and docs (decision scoping and revoke, layered config, generated-file excludes, hop selection, concurrent isolation-none)",
+        "shared_files": "package.json test list gains project-config.test.ts and any other new test file; docs are written once here, not per lane"
+      }
+    },
+    {
+      "id": "GATE",
+      "owned_files": [],
+      "prerequisites": [
+        {
+          "id": "CAND",
+          "consumes": "integrated 0.23.0 candidate"
+        },
+        {
+          "id": "SPEND",
+          "consumes": "the owner's recorded spend approval for the live adr check"
+        }
+      ],
+      "estimated_effort_hours": 0.75,
+      "duration_hours": 0.75,
+      "earning_rule": "zero_hundred",
+      "milestone": true,
+      "metadata": {
+        "owner": "manager",
+        "kind": "gate",
+        "evidence_scope": "gate",
+        "candidate": "CAND",
+        "artifact": "Gate evidence on integration/0.23.0: full npm test green; StructureOS scan_repo gate open (0 failures); a local repro of #312 (old wildcard override no longer clears a later design check) and of #306 (two disjoint isolation-none handoffs at once, mock model); a live `junior adr check` on a real change showing rationale and evidence lines on findings (within the SPEND cap); PR to dev opened when green"
+      }
+    },
+    {
+      "id": "MERGE",
+      "owned_files": [],
+      "prerequisites": [
+        {
+          "id": "GATE",
+          "consumes": "green gate evidence and the 0.23.0 PRs (dev, then staging, then main)"
+        }
+      ],
+      "estimated_effort_hours": 0.25,
+      "duration_hours": 1,
+      "earning_rule": "zero_hundred",
+      "metadata": {
+        "owner": "owner",
+        "kind": "manual",
+        "evidence_scope": "manual_approval",
+        "artifact": "The user merges the 0.23.0 PRs: dev, then the staging and main promotions"
+      }
+    },
+    {
+      "id": "REL",
+      "owned_files": [],
+      "prerequisites": [
+        {
+          "id": "MERGE",
+          "consumes": "merged main"
+        }
+      ],
+      "estimated_effort_hours": 0.25,
+      "duration_hours": 0.5,
+      "earning_rule": "zero_hundred",
+      "milestone": true,
+      "metadata": {
+        "owner": "manager",
+        "kind": "gate",
+        "evidence_scope": "publish",
+        "artifact": "v0.23.0 tagged on main and published to npm; #305 #306 #307 #308 #310 #311 #312 #313 closed; GitHub Release notes published; merged branches deleted"
+      }
+    },
+    {
+      "id": "SPEND",
+      "owned_files": [],
+      "prerequisites": [],
+      "estimated_effort_hours": 0.1,
+      "duration_hours": 0.25,
+      "earning_rule": "zero_hundred",
+      "metadata": {
+        "owner": "owner",
+        "kind": "manual",
+        "evidence_scope": "manual_approval",
+        "artifact": "Owner approval, with a dollar cap, for the live Jev calls in GATE (a real adr check through Junior on a TypeSafe route); recorded in the plan metadata"
+      }
+    }
+  ]
+}
