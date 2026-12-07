@@ -23,6 +23,8 @@ import {
   parseAdr,
   type Adr,
   type AdrRule,
+  type AdrRuleExamples,
+  type CompiledCheck,
   type AdrStatus,
 } from './adr.ts';
 import type { AnalysisInput } from './matrix-analyze.ts';
@@ -92,6 +94,29 @@ function section(body: string, headings: readonly string[]): string {
     return (next ? rest.slice(0, next.index) : rest).trim();
   }
   return '';
+}
+
+function unfence(text: string): string {
+  const fence = /^```[^\n]*\r?\n([\s\S]*?)\r?\n```\s*$/.exec(text.trim());
+  return fence ? fence[1]!.trim() : text.trim();
+}
+
+function examplePart(block: string, heading: string): string {
+  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`^###\\s+${escaped}\\s*$`, 'im').exec(block);
+  if (!match) return '';
+  const rest = block.slice(match.index + match[0].length);
+  const next = /^#{2,3}\s+/m.exec(rest);
+  return unfence(next ? rest.slice(0, next.index) : rest);
+}
+
+/** ADR 0019: an `## Examples` section supplies the canary examples for rule D. */
+function examplesFromBody(body: string): AdrRuleExamples | undefined {
+  const block = section(body, ['Examples']);
+  if (!block) return undefined;
+  const conforms = examplePart(block, 'Conforms');
+  const contradicts = examplePart(block, 'Contradicts');
+  return conforms && contradicts ? {conforms, contradicts} : undefined;
 }
 
 function cleanStatus(raw: string): AdrStatus {
@@ -287,6 +312,9 @@ export function parseForeignAdr(markdown: string, path = '', config?: {filePatte
   const title = stripTitleNumber(firstHeading(body));
   const decision = section(body, ['Decision', 'Decision Outcome']);
   const applies = foreignApplies(markdown, front?.block ?? null, body);
+  const rules = decisionRules(decision);
+  const examples = examplesFromBody(body);
+  if (examples && rules[0]) rules[0] = {...rules[0], examples};
   return {
     id,
     number,
@@ -296,7 +324,7 @@ export function parseForeignAdr(markdown: string, path = '', config?: {filePatte
     supersedes: [],
     appliesTo: applies.paths,
     appliesToSymbols: applies.symbols,
-    rules: decisionRules(decision),
+    rules,
     context: section(body, ['Context', 'Context and Problem Statement']),
     decision,
     consequences: section(body, ['Consequences']),
@@ -540,11 +568,45 @@ function answerUncertainty(value: unknown): AdrUncertainPath[] {
   return uncertain;
 }
 
+function checkLines(check: CompiledCheck): string[] {
+  const lines = [`      - kind: ${check.kind}`];
+  if (check.kind === 'forbid_import' || check.kind === 'require_import') {
+    lines.push(`        module: ${yamlScalar(check.module)}`);
+  } else if (check.kind === 'name_pattern') {
+    lines.push(`        target: ${check.target}`, `        pattern: ${yamlScalar(check.pattern)}`);
+  } else {
+    lines.push(`        pattern: ${yamlScalar(check.pattern)}`);
+    if (check.flags !== undefined) lines.push(`        flags: ${yamlScalar(check.flags)}`);
+  }
+  if (check.paths !== undefined && check.paths.length > 0) {
+    lines.push('        paths:', ...check.paths.map((path) => `          - ${yamlScalar(path)}`));
+  }
+  return lines;
+}
+
+function proposalRuleLines(rule: AdrRule, draft: boolean): string[] {
+  const lines = [`  - id: ${yamlScalar(rule.id)}`, `    text: ${yamlScalar(rule.text)}`];
+  const examples = rule.examples ?? (draft
+    ? {conforms: 'TODO: describe a change that conforms', contradicts: 'TODO: describe a change that contradicts'}
+    : undefined);
+  if (examples) {
+    lines.push('    examples:', `      conforms: ${yamlScalar(examples.conforms)}`, `      contradicts: ${yamlScalar(examples.contradicts)}`);
+  }
+  const checks = rule.checks ?? (draft ? [] : undefined);
+  if (checks !== undefined) {
+    if (checks.length === 0) lines.push('    checks: []');
+    else lines.push('    checks:', ...checks.flatMap((check) => checkLines(check)));
+  }
+  if (typeof rule.complete === 'boolean') lines.push(`    complete: ${rule.complete}`);
+  return lines;
+}
+
 function proposalFrontMatter(
   adr: Adr,
   appliesTo: readonly string[],
   rules: readonly AdrRule[],
   uncertain: readonly AdrUncertainPath[] = [],
+  draft = false,
 ): string {
   const uncertainComments = uncertain.map(
     (entry) => `  # uncertain: ${entry.path.replace(/[\r\n]+/g, ' ')} (${entry.votes}/${entry.samples} yes)`,
@@ -560,10 +622,7 @@ function proposalFrontMatter(
     ...uncertainComments,
     ...(rules.length === 0
       ? ['rules: []']
-      : [
-          'rules:',
-          ...rules.flatMap((rule) => [`  - id: ${yamlScalar(rule.id)}`, `    text: ${yamlScalar(rule.text)}`]),
-        ]),
+      : ['rules:', ...rules.flatMap((rule) => proposalRuleLines(rule, draft))]),
     '---',
     '',
   ];
@@ -574,14 +633,20 @@ function proposalFrontMatter(
  * Prepare a Junior front-matter block for a foreign ADR (R9). The original
  * document follows the block byte-for-byte; nothing is written by this call.
  */
-export function draftFrontMatter(adr: Adr, answer: AdrFrontMatterAnswer): AdrFrontMatterDraft {
+export function draftFrontMatter(
+  adr: Adr,
+  answer: AdrFrontMatterAnswer,
+  options: {draft?: boolean} = {},
+): AdrFrontMatterDraft {
   if (!adr.path) throw new Error('draftFrontMatter requires an ADR loaded from a file');
   const original = fs.readFileSync(adr.path, 'utf8');
   const parts = answerParts(answer);
   const source = typeof answer.answer === 'object' && answer.answer !== null ? answer.answer : answer;
   return {
     path: `${PROPOSAL_DIR}/${proposalNumber(adr)}-front-matter.md`,
-    markdown: proposalFrontMatter(adr, parts.appliesTo, parts.rules, answerUncertainty(source.uncertain)) + original,
+    markdown:
+      proposalFrontMatter(adr, parts.appliesTo, parts.rules, answerUncertainty(source.uncertain), options.draft === true) +
+      original,
   };
 }
 

@@ -571,3 +571,45 @@ test('writeProposal creates the proposals directory when it is absent', (t) => {
   writeProposal(root, draft);
   assert.equal(existsSync(join(root, '.delivery', 'adr-proposals')), true);
 });
+
+// --- ADR 0019 examples on rule D -------------------------------------------
+
+const MADR_WITH_EXAMPLES = MADR.replace(
+  '## Consequences',
+  ['## Examples', '', '### Conforms', '', 'Callers use the public API.', '', '### Contradicts', '', 'Callers import the internal API.', '', '## Consequences'].join('\n'),
+);
+
+test('parseForeignAdr attaches a MADR Examples section to rule D', () => {
+  const rule = parseForeignAdr(MADR_WITH_EXAMPLES, 'docs/adr/0001-use-the-public-api.md').rules[0]!;
+  assert.deepEqual(rule.examples, {
+    conforms: 'Callers use the public API.',
+    contradicts: 'Callers import the internal API.',
+  });
+});
+
+test('parseForeignAdr attaches a Nygard fenced Examples section to rule D', () => {
+  const markdown = NYGARD.replace(
+    '## Consequences',
+    ['## Examples', '', '### Conforms', '', '```ts', 'queue.publish(job);', '```', '', '### Contradicts', '', '```ts', 'handRollRetry(job);', '```', '', '## Consequences'].join('\n'),
+  );
+  const rule = parseForeignAdr(markdown, 'docs/adr/0002-use-a-queue.md').rules[0]!;
+  assert.deepEqual(rule.examples, {conforms: 'queue.publish(job);', contradicts: 'handRollRetry(job);'});
+});
+
+test('parseForeignAdr leaves rule D without examples when there is no Examples section', () => {
+  assert.equal(parseForeignAdr(NYGARD, 'docs/adr/0002-use-a-queue.md').rules[0]!.examples, undefined);
+});
+
+test('draftFrontMatter --draft writes an examples stub for each drafted rule', (t) => {
+  const root = project(t);
+  const adr = parseForeignAdr(NYGARD, foreignFile(root, '0002-nygard.md', NYGARD));
+  const draft = draftFrontMatter(adr, { appliesTo: ['src/**'], rules: [{ id: 'D', text: 'Use one queue.' }] }, { draft: true });
+  assert.match(parseAdr(draft.markdown).rules[0]!.examples?.conforms ?? '', /TODO/);
+});
+
+test('draftFrontMatter --draft writes an empty checks list for each drafted rule', (t) => {
+  const root = project(t);
+  const adr = parseForeignAdr(NYGARD, foreignFile(root, '0002-nygard.md', NYGARD));
+  const draft = draftFrontMatter(adr, { appliesTo: ['src/**'], rules: [{ id: 'D', text: 'Use one queue.' }] }, { draft: true });
+  assert.deepEqual(parseAdr(draft.markdown).rules[0]!.checks, []);
+});

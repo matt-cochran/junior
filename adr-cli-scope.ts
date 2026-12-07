@@ -59,7 +59,7 @@ export async function runScope(argv: string[], deps: AdrCliDeps): Promise<number
 
   const options = parseScopeOptions(argv, out);
   if (typeof options === 'number') return options;
-  const {requested, maxCandidates, samples, fresh} = options;
+  const {requested, maxCandidates, samples, fresh, draft} = options;
   const candidatesForRepo = scopeCandidates(root, maxCandidates === undefined ? undefined : {maxCandidates});
   const adrs = loadGateAdrs(root, config)
     .filter((adr) => adr.status === 'accepted')
@@ -73,6 +73,7 @@ export async function runScope(argv: string[], deps: AdrCliDeps): Promise<number
     root,
     samples,
     fresh,
+    draft,
     model: classifier.model,
     classify: classifier.classify,
     candidatesForRepo,
@@ -105,6 +106,7 @@ interface ScopeRun {
   root: string;
   samples: number;
   fresh: boolean;
+  draft: boolean;
   model: string;
   classify: GateClassifier;
   candidatesForRepo: string[];
@@ -120,6 +122,7 @@ interface ScopeOptions {
   maxCandidates: number | undefined;
   samples: number;
   fresh: boolean;
+  draft: boolean;
 }
 
 function parseScopeOptions(argv: string[], out: (s: string) => void): ScopeOptions | number {
@@ -136,7 +139,8 @@ function parseScopeOptions(argv: string[], out: (s: string) => void): ScopeOptio
     return failure(out, '--samples must be an odd number from 1 to 7');
   }
   const fresh = flagSet(argv, '--fresh');
-  return {requested, maxCandidates, samples, fresh};
+  const draft = flagSet(argv, '--draft');
+  return {requested, maxCandidates, samples, fresh, draft};
 }
 
 async function scopeClassifier(
@@ -274,9 +278,9 @@ async function scopeAdr(run: ScopeRun, adr: Adr): Promise<void> {
   }
   const ruleD = adr.rules.find((rule) => rule.id === 'D');
   const rules = ruleD ? [{id: 'D', text: ruleD.text}] : [];
-  const draft = draftFrontMatter(adr, {appliesTo, rules, uncertain});
-  writeProposal(run.root, draft);
-  run.proposals.push({adrId: adr.id, path: draft.path, appliesTo, rules, uncertain, votes});
+  const proposal = draftFrontMatter(adr, {appliesTo, rules, uncertain}, {draft: run.draft});
+  writeProposal(run.root, proposal);
+  run.proposals.push({adrId: adr.id, path: proposal.path, appliesTo, rules, uncertain, votes});
 }
 
 function printScope(argv: string[], out: (s: string) => void, run: ScopeRun): void {
