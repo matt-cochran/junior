@@ -267,6 +267,58 @@ Jev never passes or fails anything by itself. With no findings the check passes.
 contradiction stops the stage until you decide; uncertain findings are listed for you to review but do not
 block unless you set `flagUncertain: true`.
 
+### Calibration, compiled checks and pair selection (ADR-0019)
+
+Before any conformance question, a check runs three cheaper stages:
+
+1. **Canary examples.** A rule may carry one example that follows it and one that breaks it:
+
+   ```yaml
+   rules:
+     - id: R1
+       text: Source code never imports from dist/.
+       examples:
+         conforms: import {x} from './src/x.ts'
+         contradicts: import {x} from '../dist/x.js'
+       checks:
+         - {kind: forbid_import, module: '../dist/*', paths: ['src/**']}
+       complete: true
+   ```
+
+   The judge sees both examples first. If it does not score the first `conforms` and the
+   second `contradicts`, the rule is listed under **Not checkable as written**, with both
+   verdicts, and is not judged. Rewrite the rule or its examples. Such a rule never blocks
+   and never makes the run inconclusive. A MADR or Nygard ADR gives its examples in an
+   `## Examples` section, with `### Conforms` and `### Contradicts` subsections. `adr lint`
+   warns `ADR_RULE_NO_EXAMPLES` for an accepted rule without them, and `adr scope --draft`
+   writes stubs.
+2. **Compiled checks.** `checks` run with no model call. The kinds are:
+   - `forbid_import`
+   - `require_import`
+   - `forbid_pattern`
+   - `require_pattern`
+   - `name_pattern` (target `file`, `function` or `class`)
+
+   Each can take `paths` globs. A violation is a certain `contradicts` finding with its
+   file and lines. With `complete: true`, a file that passes every check conforms without
+   a judge call.
+3. **Pair selection.** Each remaining rule/file pair first gets a cheap relevance question.
+   Only a confident *no* drops it, and cited or path-scoped pairs are always kept. Above
+   `adr.reverseThreshold` pairs (default 400), selection runs per changed file instead,
+   over its candidate rules.
+
+All three stages are on by default:
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `adr.calibrate` | `true`, `false` | `true` |
+| `adr.compiled` | `true`, `false` | `true` |
+| `adr.pairSelection` | `auto`, `relevance`, `reverse`, `off` | `auto` |
+| `adr.reverseThreshold` | a number | `400` |
+
+`--no-relevance` turns selection off. The JSON result reports `calibration`, `compiled` and
+`pairSelection`, and the report prints one line for each.
+
 ### NO_DISCRIMINATION
 
 A check that asks enough questions but gets almost no decisive answers cannot support a PASS. When
@@ -293,7 +345,21 @@ junior adr decide <finding> --revise     # the work goes back to be changed
 ```
 
 Every decision is appended to `.junior/adr-decisions.jsonl`. Commit it so reviewers see each exception
-and its reason. An override covers one deliverable. A standing override (`--standing --expires <date>` or
+and its reason. An override covers one deliverable. A decision that is not standing clears only findings
+that match it on three counts:
+- the same stage;
+- a verdict it covers (an override of an `uncertain` finding does not clear a later `contradicts`);
+- the same check subject or deliverable.
+
+A pre-0.24 decision recorded with neither subject nor deliverable no longer clears findings; record it
+again.
+
+To withdraw a decision, append a revocation. The ledger stays append-only:
+
+```bash
+junior adr decide --revoke adrd-0123456789ab --by "<who>" --reason "<why>"
+```
+ A standing override (`--standing --expires <date>` or
 `--expires until-adr-change`) also applies to later work until it lapses, and the next run then flags the
 finding again, citing the lapsed decision. A ticket-stage decision is shown again at design and
 implementation for the same work, so you can confirm it in one step.

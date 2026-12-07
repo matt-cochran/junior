@@ -43,6 +43,7 @@ export const ADR_CLI_USAGE = [
   '         [--standing --expires <date|until-adr-change>] [--by <name>]',
   '    decide --adr <ADR-id> [--rule <rule-id>] (--override --reason <text> | --amend --amendment <ADR-NNNN> | --revise)',
   '         [--standing --expires <date|until-adr-change>] [--stage <stage>] [--by <name>]',
+  '    decide --revoke <decision-id> --by <name> --reason <text>   append a revocation of a recorded decision',
   '         one decision for every finding of that ADR rule (of every rule without --rule), now and later',
   '  check-tickets [--state open|all] [--limit N] [--markdown <file>] [--post]',
   '  scope [--adr <ADR-id>]... [--max-candidates <n>] [--samples <k>] [--fresh] [--json]',
