@@ -1,6 +1,6 @@
 {
   "metadata": {
-    "title": "Junior 0.23.0: a trustworthy ADR gate, smoother handoffs, structural gate open",
+    "title": "Junior 0.24.0: trustworthy ADR gate (0.23 fixes + check redesign), smoother handoffs, structural gate open",
     "issues": [
       305,
       306,
@@ -16,8 +16,10 @@
     "structureos_baseline": "dev 8e608bd: gate CLOSED, 11 failures (adr-cli.ts god file; runAdrGate, cellFinding, createJevTransport, matrix-analyze analyze, routing-config parseArgs; complexity risk in adr-config.ts, adr-gate.ts, pi-guard.ts)",
     "decisions": [
       "2026-12-07 owner: every ADR issue (#308 #310 #311 #312 #313) and all their follow-ups ship in 0.23.0; #311 is the full migration (L-CFG plus L-CFG-READERS), not ADR-only",
-      "2026-12-07 owner: SPEND cap $20 for live Jev calls in GATE, spent only through Junior"
-    ]
+      "2026-12-07 owner: SPEND cap $20 for live Jev calls in GATE, spent only through Junior",
+      "2026-12-07 owner: do not release 0.23.0; add the ADR check redesign (canaries, compiled checks, relevance-then-conformance, reverse matching) and release everything as 0.24.0"
+    ],
+    "release": "0.24.0 (0.23.0 is not released on its own, owner decision 2026-12-07)"
   },
   "deliverables": [
     {
@@ -341,21 +343,10 @@
         "docs/getting-started.md",
         "docs/runtime.md",
         "docs/tools.md",
-        "skills/junior/SKILL.md"
+        "skills/junior/SKILL.md",
+        "docs/adr/0019-adr-check-calibration.md"
       ],
       "prerequisites": [
-        {
-          "id": "L-DEC",
-          "consumes": "#312 scoped decisions and revoke"
-        },
-        {
-          "id": "L-GATE",
-          "consumes": "#313/#310 gate result, ratio and pre-filter changes"
-        },
-        {
-          "id": "L-RULE",
-          "consumes": "#310 full rule text and symbol units"
-        },
         {
           "id": "L-CFG",
           "consumes": "#311 layered config, doctor provenance and #310 generated-file excludes"
@@ -377,19 +368,31 @@
           "consumes": "#307 specific-assumption clarify"
         },
         {
-          "id": "L-STRUCT",
-          "consumes": "structural decompositions"
+          "id": "L-CANARY",
+          "consumes": "canary calibration logic"
+        },
+        {
+          "id": "L-COMPILED",
+          "consumes": "deterministic rule checks"
+        },
+        {
+          "id": "L-RELEVANCE",
+          "consumes": "relevance and reverse pair selection"
+        },
+        {
+          "id": "L-SCHEMA",
+          "consumes": "examples/checks ADR schema, lint and scope drafts"
         }
       ],
       "estimate": {
-        "optimistic": 1.5,
-        "likely": 2,
-        "pessimistic": 3.5
+        "optimistic": 2,
+        "likely": 3,
+        "pessimistic": 4.5
       },
       "earning_rule": "fifty_fifty",
       "metadata": {
         "owner": "manager",
-        "artifact": "integration/0.23.0 with every lane merged and built once: version 0.23.0, new test files added to the package.json test list, CHANGELOG and docs (decision scoping and revoke, layered config, generated-file excludes, hop selection, concurrent isolation-none)",
+        "artifact": "integration/0.23.0 with every lane merged and built once as 0.24.0: version 0.24.0, new test files registered, CHANGELOG (0.23 fixes and the redesign in one entry) and docs",
         "shared_files": "package.json test list gains project-config.test.ts and any other new test file; docs are written once here, not per lane"
       }
     },
@@ -415,7 +418,7 @@
         "kind": "gate",
         "evidence_scope": "gate",
         "candidate": "CAND",
-        "artifact": "Gate evidence on integration/0.23.0: full npm test green; StructureOS scan_repo gate open (0 failures); a local repro of #312 (old wildcard override no longer clears a later design check) and of #306 (two disjoint isolation-none handoffs at once, mock model); a live `junior adr check` on a real change showing rationale and evidence lines on findings (within the SPEND cap); PR to dev opened when green"
+        "artifact": "Gate evidence on integration/0.23.0: full npm test green; StructureOS scan_repo gate open (0 failures); a local repro of #312 (old wildcard override no longer clears a later design check) and of #306 (two disjoint isolation-none handoffs at once, mock model); a live `junior adr check` on a real change showing canary calibration (uncheckable ADRs named), compiled-check verdicts, relevance/reverse pair counts and evidence lines on findings (within the SPEND cap); PR to dev opened when green"
       }
     },
     {
@@ -454,7 +457,7 @@
         "owner": "manager",
         "kind": "gate",
         "evidence_scope": "publish",
-        "artifact": "v0.23.0 tagged on main and published to npm; #305 #306 #307 #308 #310 #311 #312 #313 closed; GitHub Release notes published; merged branches deleted"
+        "artifact": "v0.24.0 tagged on main and published to npm (no v0.23.0 tag); #305 #306 #307 #308 #310 #311 #312 #313 closed; GitHub Release notes published; merged branches deleted"
       }
     },
     {
@@ -469,6 +472,151 @@
         "kind": "manual",
         "evidence_scope": "manual_approval",
         "artifact": "Owner approval, with a dollar cap, for the live Jev calls in GATE (a real adr check through Junior on a TypeSafe route); recorded in the plan metadata"
+      }
+    },
+    {
+      "id": "C2",
+      "owned_files": [
+        ".cpm-planner/plans/junior-0.23.0/contract-0.24.md",
+        "adr-gate.ts",
+        "adr-pairs.ts",
+        "adr-canary.ts",
+        "adr-compiled.ts",
+        "adr-relevance.ts",
+        "adr.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "L-GATE",
+          "consumes": "merged gate phases (planGate/judgeGate/finalizeGate)"
+        },
+        {
+          "id": "L-RULE",
+          "consumes": "merged rule parsing and appliesToSymbols"
+        },
+        {
+          "id": "L-DEC",
+          "consumes": "merged decision scoping"
+        }
+      ],
+      "estimate": {
+        "optimistic": 2.5,
+        "likely": 3.5,
+        "pessimistic": 5
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "owner": "manager",
+        "contract": true,
+        "artifact": "ADR 0019 design (in contract-0.24.md, published as docs/adr/0019 at CAND) and landed seams on integration/0.23.0: adr-pairs.ts (GatePair, PairJudge types), AdrRule examples/checks/complete type fields in adr.ts, identity stubs adr-canary.ts / adr-compiled.ts / adr-relevance.ts, and adr-gate.ts wired to call them after pair selection with real judge callbacks (example judging, relevance bool, reverse choice) and result fields calibration/compiled/relevance; all existing tests green",
+        "boundary_reason": "Four lanes plug into one gate pipeline; the pipeline wiring and judge callbacks live in adr-gate.ts and must exist before the lanes can be written as pure modules"
+      }
+    },
+    {
+      "id": "L-CANARY",
+      "owned_files": [
+        "adr-canary.ts",
+        "adr-canary.test.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "C2",
+          "kind": "interface",
+          "consumes": "PairJudge callback and calibration result shape"
+        }
+      ],
+      "estimate": {
+        "optimistic": 1.5,
+        "likely": 2,
+        "pessimistic": 3
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "owner": "agent",
+        "artifact": "Canary calibration: a rule whose conforming example is not judged conforms, or whose contradicting example is not judged contradicts, is uncheckable with a reason; rules without examples are uncalibrated; results cached by rule hash",
+        "verify": "node --env-file=test.env --test adr-canary.test.ts"
+      }
+    },
+    {
+      "id": "L-COMPILED",
+      "owned_files": [
+        "adr-compiled.ts",
+        "adr-compiled.test.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "C2",
+          "kind": "interface",
+          "consumes": "CompiledCheck shape and compiled verdict contract"
+        }
+      ],
+      "estimate": {
+        "optimistic": 2,
+        "likely": 3,
+        "pessimistic": 4
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "owner": "agent",
+        "artifact": "Deterministic rule checks with no model: forbid_import, require_import, forbid_pattern, require_pattern, name_pattern, each with optional path globs; a violation is contradicts with evidence lines; a complete rule whose checks all pass is conforms; otherwise the pair goes to the judge",
+        "verify": "node --env-file=test.env --test adr-compiled.test.ts"
+      }
+    },
+    {
+      "id": "L-RELEVANCE",
+      "owned_files": [
+        "adr-relevance.ts",
+        "adr-relevance.test.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "C2",
+          "kind": "interface",
+          "consumes": "relevance and reverse judge callbacks and selection result shape"
+        }
+      ],
+      "estimate": {
+        "optimistic": 2.5,
+        "likely": 3.5,
+        "pessimistic": 5
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "owner": "agent",
+        "artifact": "Pair selection before conformance: below the reverse threshold, one relevance bool per (rule, subject) drops confident no; above it, reverse mode asks per subject which candidate ADR decisions the change touches and keeps only those pairs; forced (cited/path-scoped) pairs are always kept; counts reported",
+        "verify": "node --env-file=test.env --test adr-relevance.test.ts"
+      }
+    },
+    {
+      "id": "L-SCHEMA",
+      "owned_files": [
+        "adr.ts",
+        "adr.test.ts",
+        "adr-foreign.ts",
+        "adr-foreign.test.ts",
+        "adr-cli-scope.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "C2",
+          "kind": "interface",
+          "consumes": "AdrRule examples/checks/complete fields"
+        },
+        {
+          "id": "L-STRUCT",
+          "consumes": "adr-cli-scope.ts module split out of adr-cli.ts"
+        }
+      ],
+      "estimate": {
+        "optimistic": 2,
+        "likely": 2.5,
+        "pessimistic": 4
+      },
+      "earning_rule": "fifty_fifty",
+      "metadata": {
+        "owner": "agent",
+        "artifact": "Junior front matter rules accept examples {conforms, contradicts}, checks [...] and complete; MADR/Nygard read an Examples section; adr lint warns an accepted rule without examples; adr scope drafts example and check stubs",
+        "verify": "node --env-file=test.env --test adr.test.ts adr-foreign.test.ts adr-cli.test.ts"
       }
     }
   ]
