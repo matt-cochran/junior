@@ -221,3 +221,20 @@ test('doctor identifies the OpenRouter System One endpoint for Jev', () => {
  const {deps}=fixture({config:{jev:{provider:'openrouter'}}});
  assert.equal(doctor(deps).gateways.jev.endpoint,'https://openrouter.ai/api/v1/systemone');
 });
+
+// --- #308: provider limits ----------------------------------------------------
+
+test('doctor reports the typesafe request budget when typesafe resolves', () => {
+ const {deps}=fixture({env:{TYPESAFE_JEV_API_KEY:'ts-env-key'}});
+ assert.equal(doctor(deps).gateways.jev.limits.maxInputTokens,32768);
+});
+
+test('doctor reports the openrouter limits when only an openrouter key resolves', () => {
+ const {deps}=fixture();
+ assert.equal(doctor(deps).gateways.jev.limits.maxInputTokens,262144);
+});
+
+test('doctor applies project jev.limits overrides to the reported limits', () => {
+ const {deps}=fixture({env:{TYPESAFE_JEV_API_KEY:'ts-env-key'},config:{jev:{limits:{maxConcurrency:1}}}});
+ assert.equal(doctor(deps).gateways.jev.limits.maxConcurrency,1);
+});

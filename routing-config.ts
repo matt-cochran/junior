@@ -1,5 +1,6 @@
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
+import {configWritePath, LOCAL_CONFIG_FILE, readProjectConfig} from './project-config.ts';
 import {readDataPolicy, type DataPolicy} from './data-policy.ts';
 import {GATEWAYS, GatewayError, resolveGatewayKey, resolveJevGateway, validateJevProvider, type GatewayKind, type JevProvider} from './gateway.ts';
 import {loadModelConfig} from './roster.ts';
@@ -33,14 +34,15 @@ function providerValue(value: unknown): JevProvider {
   catch { throw Error('jev.provider must be auto, openrouter or typesafe.'); }
 }
 
-/** Read strictly: a setter must never replace malformed configuration with defaults. */
+/** Read strictly through the project/local seam: a setter must never replace malformed configuration with defaults. */
 function readConfig(cwd: string): Record<string, unknown> {
-  const path = join(cwd, 'delivery.config.json');
-  if (!existsSync(path)) return {};
-  let document: unknown;
-  try { document = JSON.parse(readFileSync(path, 'utf8')); }
-  catch { throw Error('Cannot read delivery.config.json as valid JSON; fix it before changing routing.'); }
-  if (!isRecord(document)) throw Error('delivery.config.json must be an object.');
+  const read = readProjectConfig(cwd);
+  if (read.errors.length > 0) {
+    const local = read.errors.some((error) => error.path.endsWith(LOCAL_CONFIG_FILE));
+    const file = local ? LOCAL_CONFIG_FILE : 'delivery.config.json';
+    throw Error(`Cannot read ${file} as valid JSON; fix it before changing routing.`);
+  }
+  const document = read.config;
   for (const field of ['jev', 'models']) {
     if (document[field] !== undefined && !isRecord(document[field])) throw Error(`delivery.config.json ${field} must be an object.`);
   }
@@ -49,6 +51,16 @@ function readConfig(cwd: string): Record<string, unknown> {
   }
   const jev = document.jev as Record<string, unknown> | undefined;
   if (jev?.provider !== undefined) providerValue(jev.provider);
+  return document;
+}
+
+/** The target file's own values, so writing an overlay never copies the merged project settings into it. */
+function readWriteTarget(path: string): Record<string, unknown> {
+  if (!existsSync(path)) return {};
+  let document: unknown;
+  try { document = JSON.parse(readFileSync(path, 'utf8')); }
+  catch { throw Error(`Cannot read ${path} as valid JSON; fix it before changing routing.`); }
+  if (!isRecord(document)) throw Error(`${path} must be an object.`);
   return document;
 }
 
@@ -113,6 +125,12 @@ export function inspectCallRouting(cwd: string, env: NodeJS.ProcessEnv = process
   };
 }
 
+/** #308: one line of the provider's declared request limits (overrides show in `junior doctor`). */
+function jevLimitLine(kind: GatewayKind): string {
+  const limits = GATEWAYS[kind].jev;
+  return `${limits.maxInputTokens.toLocaleString('en-US')} input tokens per request, ${limits.maxConcurrency} in flight, ${limits.minIntervalMs}ms between starts, ${limits.maxAttempts} attempts for rate limits and transient errors`;
+}
+
 /** Human-readable explanation with optional priority-guided recommendation. */
 export function renderCallRouting(snapshot: CallRouting, priority?: RoutingPriority): string {
   const {coding, jev} = snapshot;
@@ -123,6 +141,7 @@ export function renderCallRouting(snapshot: CallRouting, priority?: RoutingPrior
     coding.upstream,
     `Jev: selected ${jev.provider}; ${jev.status}${jev.resolved ? ` via ${jev.resolved}` : ` (intended ${jev.candidate})`}.`,
     `Jev ${jev.candidate === 'openrouter' ? 'default ' : ''}endpoint: ${jev.endpoint}; model ${jev.model}; ${jev.transport}.`,
+    `Jev request limits (${jev.candidate}): ${jevLimitLine(jev.candidate)}.`,
     `Jev credential source: ${jev.keySource.name ?? 'none configured'} (values hidden).`,
     jev.provider === 'typesafe' ? 'Typesafe is pinned: Jev never falls back to OpenRouter.' : jev.provider === 'openrouter' ? 'OpenRouter is pinned: Jev never switches to Typesafe automatically.' : 'Auto allows a destination change when available credentials change.',
     ...(jev.error ? [`Jev blocked: ${jev.error.message}`] : []),
@@ -140,27 +159,33 @@ export function renderCallRouting(snapshot: CallRouting, priority?: RoutingPrior
 }
 
 type RoutingArgs = {json: boolean; dryRun: boolean; provider?: JevProvider; priority?: RoutingPriority; help: boolean};
+type RoutingParse = {argv: string[]; index: number; seen: Set<string>; parsed: RoutingArgs};
+
+function readRoutingFlag(state: RoutingParse): void {
+  const flag = state.argv[state.index];
+  if (state.seen.has(flag)) throw Error(`Duplicate routing option ${flag}.`);
+  state.seen.add(flag);
+  if (flag === '--json') state.parsed.json = true;
+  else if (flag === '--dry-run') state.parsed.dryRun = true;
+  else if (flag === '--help' || flag === '-h') state.parsed.help = true;
+  else if (flag === '--jev-provider') state.parsed.provider = providerValue(state.argv[++state.index]);
+  else if (flag === '--priority') {
+    const priority = state.argv[++state.index];
+    if (priority !== 'provider-control' && priority !== 'one-key') throw Error('--priority must be provider-control or one-key.');
+    state.parsed.priority = priority;
+  } else throw Error('Unknown routing option. Use junior config routing --help.');
+}
+
 function parseArgs(argv: string[]): RoutingArgs {
   if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) return {json: false, dryRun: false, help: true};
   if (argv[0] !== 'routing') throw Error('Expected junior config routing.');
-  const parsed: RoutingArgs = {json: false, dryRun: false, help: false};
-  const seen = new Set<string>();
-  for (let index = 1; index < argv.length; index++) {
-    const flag = argv[index];
-    if (seen.has(flag)) throw Error(`Duplicate routing option ${flag}.`);
-    seen.add(flag);
-    if (flag === '--json') parsed.json = true;
-    else if (flag === '--dry-run') parsed.dryRun = true;
-    else if (flag === '--help' || flag === '-h') parsed.help = true;
-    else if (flag === '--jev-provider') parsed.provider = providerValue(argv[++index]);
-    else if (flag === '--priority') {
-      const priority = argv[++index];
-      if (priority !== 'provider-control' && priority !== 'one-key') throw Error('--priority must be provider-control or one-key.');
-      parsed.priority = priority;
-    } else throw Error('Unknown routing option. Use junior config routing --help.');
+  const state: RoutingParse = {argv, index: 1, seen: new Set(), parsed: {json: false, dryRun: false, help: false}};
+  while (state.index < argv.length) {
+    readRoutingFlag(state);
+    state.index += 1;
   }
-  if (parsed.dryRun && !parsed.provider) throw Error('--dry-run needs --jev-provider.');
-  return parsed;
+  if (state.parsed.dryRun && !state.parsed.provider) throw Error('--dry-run needs --jev-provider.');
+  return state.parsed;
 }
 
 const HELP = 'Usage: junior config routing [--json] [--priority provider-control|one-key]\n       junior config routing --jev-provider typesafe|openrouter|auto [--dry-run] [--json]\nInspect destinations offline. A setter changes only project jev.provider, never credentials, consents, policies or OpenRouter account settings.\n';
@@ -180,8 +205,10 @@ export async function runRoutingConfig(argv: string[], deps: {cwd?: string; env?
       const changed = previous !== args.provider;
       change = {provider: args.provider, applied: !args.dryRun, changed};
       if (!args.dryRun && changed) {
-        const jev = document.jev as Record<string, unknown> | undefined;
-        writeFileSync(snapshot.configPath, `${JSON.stringify({...document, jev: {...jev, provider: args.provider}}, null, 2)}\n`);
+        const path = configWritePath(cwd, 'jev');
+        const target = readWriteTarget(path);
+        const jev = target.jev as Record<string, unknown> | undefined;
+        writeFileSync(path, `${JSON.stringify({...target, jev: {...jev, provider: args.provider}}, null, 2)}\n`);
       }
     }
     const recommendation = args.priority ? snapshot.recommendations.find((item) => item.priority === args.priority) : undefined;

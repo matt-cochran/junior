@@ -1,0 +1,72 @@
+{
+ "id": "L-JEV",
+ "deliverable": "Implement .cpm-planner/plans/junior-0.23.0/contract.md lines 148-159 (L-JEV) completely and to production grade: #307: under jev enforce, a blocking_assumptions clarify blocks only when it names a specific assumption that cites contract text; a generic one is downgraded to advisory and recorded as such; readProjectJevProvider and readProjectJevLimits read through readProjectConfig",
+ "cwd": "/home/mc/working/junior",
+ "workflow": "test_first",
+ "acceptance": [
+  "Under jev enforce, a blocking_assumptions clarify with assumption_part naming an element at confidence >= 0.6 blocks and quotes that element",
+  "Under jev enforce, a blocking_assumptions clarify with no element named is recorded as advisory and the run proceeds",
+  "readProjectJevProvider and readProjectJevLimits honour delivery.local.json"
+ ],
+ "constraints": [
+  "Only modify worker-gates.ts, worker-gates.test.ts, clarify.ts, clarify.test.ts",
+  "Work only inside the current working directory; no commits or pushes; no nested workers",
+  "Do not edit registration files you do not own (package.json, package-lock.json, scripts/build.mjs, junior.ts, CHANGELOG.md, README.md, docs/**); if your change needs registering there, say so in your final message instead",
+  "The specification is .cpm-planner/plans/junior-0.23.0/contract.md lines 148-159; section 0 (lines 6-19) applies to every lane; the project-config.ts seam is already landed and must be used, not re-created",
+  "Production-grade: no TODOs, stubs or placeholders; keep existing behaviour for anything the spec does not change",
+  "Every new or changed test is an atomic scenario with a declarative name and exactly one behavioural assertion against a public outcome",
+  "Any time logic reads the injected clock (clock.ts); never Date.now(), new Date() or global timers in production code",
+  "No function you write or touch may exceed 100 lines, 7 parameters or nesting depth 6",
+  "Do not run the full npm test suite; run only this contract's checks and any single test file you add",
+  "No new dependencies; no network calls in tests"
+ ],
+ "checks": [
+  {
+   "command": "node",
+   "args": [
+    "--env-file=test.env",
+    "--test",
+    "worker-gates.test.ts",
+    "clarify.test.ts"
+   ]
+  }
+ ],
+ "scope": {
+  "owned": [
+   "worker-gates.ts",
+   "worker-gates.test.ts",
+   "clarify.ts",
+   "clarify.test.ts"
+  ]
+ },
+ "isolation": "worktree",
+ "jev": {
+  "mode": "shadow"
+ },
+ "modelProfile": "general",
+ "execution": {
+  "deadlineMs": 5400000
+ },
+ "context": [
+  {
+   "path": ".cpm-planner/plans/junior-0.23.0/contract.md",
+   "start": 1,
+   "end": 19
+  },
+  {
+   "path": ".cpm-planner/plans/junior-0.23.0/contract.md",
+   "start": 148,
+   "end": 159
+  },
+  {
+   "path": "worker-gates.ts",
+   "start": 160,
+   "end": 175
+  },
+  {
+   "path": "worker-gates.ts",
+   "start": 223,
+   "end": 300
+  }
+ ]
+}

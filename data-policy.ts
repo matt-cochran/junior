@@ -8,8 +8,7 @@
 // list because OpenRouter has no region request field (R2, R4).
 // ---------------------------------------------------------------------------
 
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readProjectConfig } from './project-config.ts';
 
 export type DataCollection = 'allow' | 'deny';
 export type UncoveredPath = 'typesafe' | 'companions';
@@ -113,11 +112,11 @@ function validatePolicy(raw: unknown): DataPolicy {
 /** Read and validate `models.dataPolicy` from `<root>/delivery.config.json`.
  * Returns null when the policy is absent (ADR 0017 R1). */
 export function readDataPolicy(root: string): DataPolicy | null {
-  const path = join(root, 'delivery.config.json');
-  if (!existsSync(path)) return null;
-  const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
-  if (!isRecord(parsed) || !isRecord(parsed.models)) return null;
-  const raw = parsed.models.dataPolicy;
+  const project = readProjectConfig(root);
+  const syntaxError = project.errors.find((error) => !error.message.includes('must contain a JSON object'));
+  if (syntaxError) throw Error(syntaxError.message);
+  if (!isRecord(project.config.models)) return null;
+  const raw = project.config.models.dataPolicy;
   if (raw === undefined) return null;
   return validatePolicy(raw);
 }

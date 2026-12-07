@@ -14,9 +14,8 @@ import type { AdrConfig } from './adr-config.ts';
 import type { GateClassifier } from './worker.ts';
 import type { Ticket, TicketAdapter } from './tickets.ts';
 import {
-  CHANGED_FILE_TEXT_LIMIT,
-  boundedDiff,
   changedFileDiff,
+  implementationSubject,
   designGate,
   implementationGate,
   loadGateAdrs,
@@ -98,8 +97,9 @@ function fakeGateClassifier(
   confidence = 0.95,
 ): { classify: GateClassifier; calls: Array<Record<string, unknown>> } {
   const calls: Array<Record<string, unknown>> = [];
-  const classify: GateClassifier = async ({ state }) => {
-    calls.push(state);
+  const classify: GateClassifier = async ({ state, questions }) => {
+    // The subject text travels in each cell's question, not in state.
+    calls.push({ ...state, questions });
     const items = Array.isArray(state.items) ? (state.items as Array<{ id: string }>) : [];
     const criteria = Array.isArray(state.criteria) ? (state.criteria as Array<{ id: string }>) : [];
     const answers: Record<string, unknown> = {};
@@ -253,22 +253,13 @@ test('changedFileDiff sends an untracked new file whole with a new file prefix',
   assert.equal(changedFileDiff(root, 'src/new.ts', 'HEAD'), 'new file src/new.ts\nexport const fresh = true;\n');
 });
 
-test('an oversized diff is truncated at a hunk boundary with a marker', (t) => {
+test('an implementation subject keeps every hunk of a large diff (no truncation)', (t) => {
   const {root, git} = adrGitProject(t);
   const base = Array.from({length: 500}, (_, index) => `export const v${index} = ${index};`).join('\n') + '\n';
   commitFile({dir: root, git}, 'src/wide.ts', base);
   const changed = Array.from({length: 500}, (_, index) => index % 40 === 0 ? `export const v${index} = 'changed-${index}';` : `export const v${index} = ${index};`).join('\n') + '\n';
   writeFileSync(join(root, 'src', 'wide.ts'), changed);
-  assert.match(boundedDiff(changedFileDiff(root, 'src/wide.ts', 'HEAD') ?? ''), /\[truncated: \d+ more hunks\]$/);
-});
-
-test('a bounded oversized diff stays within the subject limit', (t) => {
-  const {root, git} = adrGitProject(t);
-  const base = Array.from({length: 500}, (_, index) => `export const v${index} = ${index};`).join('\n') + '\n';
-  commitFile({dir: root, git}, 'src/wide.ts', base);
-  const changed = Array.from({length: 500}, (_, index) => index % 40 === 0 ? `export const v${index} = 'changed-${index}';` : `export const v${index} = ${index};`).join('\n') + '\n';
-  writeFileSync(join(root, 'src', 'wide.ts'), changed);
-  assert.ok(boundedDiff(changedFileDiff(root, 'src/wide.ts', 'HEAD') ?? '').length <= CHANGED_FILE_TEXT_LIMIT);
+  assert.match(implementationSubject(root, 'src/wide.ts', 'HEAD').text, /changed-480/);
 });
 
 test('implementationGate falls back to the file head when git is unavailable', async (t) => {

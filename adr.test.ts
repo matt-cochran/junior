@@ -142,6 +142,20 @@ test('parseAdr reads the rules from the MADR front matter', () => {
   assert.deepEqual(parseAdr(madr()).rules, [{ id: 'R1', text: 'Store state exactly once.' }]);
 });
 
+test('parseAdr treats a list applies_to as paths with no symbols', () => {
+  assert.deepEqual(parseAdr(madr({ applies_to: "['src/**']" })).appliesToSymbols, []);
+});
+
+test('parseAdr reads symbols from a mapping applies_to', () => {
+  const markdown = madr({ applies_to: '\n  paths: [src/**]\n  symbols: [UserService, Order*]' });
+  assert.deepEqual(parseAdr(markdown).appliesToSymbols, ['UserService', 'Order*']);
+});
+
+test('parseAdr refuses a non-string applies_to symbols entry', () => {
+  const markdown = madr({ applies_to: '\n  paths: [src/**]\n  symbols:\n    - 42' });
+  assert.throws(() => parseAdr(markdown), /applies_to/);
+});
+
 test('lintAdrs rejects an accepted ADR with no rules', () => {
   const adr = parseAdr(madr({ rules: ' []' }));
   assert.equal(lintAdrs([adr]).some((finding) => finding.code === 'missing-rules'), true);
@@ -188,6 +202,12 @@ test('adr new writes a proposed template that parses with the requested title', 
 test('adrDimension publishes accepted ADR rules as adr: members', () => {
   const dimension = adrDimension([parseAdr(madr())]);
   assert.deepEqual(dimension.members.map((member) => member.id), ['adr:ADR-0001/R1']);
+});
+
+test('adrDimension cuts a long rule label at a word boundary with an ellipsis', () => {
+  const words = Array.from({ length: 40 }, (_, index) => `word${index}`);
+  const dimension = adrDimension([parseAdr(madr({ rules: `\n  - id: R1\n    text: ${JSON.stringify(words.join(' '))}` }))]);
+  assert.equal(dimension.members[0]!.label, `${words.slice(0, 18).join(' ')}…`);
 });
 
 // --- applies_to scoping -----------------------------------------------------
@@ -339,4 +359,77 @@ test('junior matrix adr lint exits non-zero when an accepted ADR has no rules', 
   writeAdr(dir, '0001-bad.md', madr({ rules: ' []' }));
   const cli = spawnSync(NODE, [JUNIOR, 'matrix', 'adr', 'lint', '--dir', dir], { encoding: 'utf8' });
   assert.notEqual(cli.status, 0);
+});
+
+// --- ADR 0019 rule schema ---------------------------------------------------
+
+test('parseAdr reads rule examples from Junior front matter', () => {
+  const markdown = madr({
+    rules:
+      '\n  - id: R1\n    text: Store state exactly once.\n' +
+      '    examples:\n      conforms: One state store.\n      contradicts: Two state stores.',
+  });
+  assert.deepEqual(parseAdr(markdown).rules[0]!.examples, {
+    conforms: 'One state store.',
+    contradicts: 'Two state stores.',
+  });
+});
+
+test('parseAdr reads compiled checks and the complete flag from Junior front matter', () => {
+  const markdown = madr({
+    rules:
+      '\n  - id: R1\n    text: Store state exactly once.\n' +
+      '    checks:\n      - kind: forbid_import\n        module: legacy-store\n        paths: [src/**]\n' +
+      '    complete: true',
+  });
+  const rule = parseAdr(markdown).rules[0]!;
+  assert.deepEqual([rule.checks, rule.complete], [
+    [{kind: 'forbid_import', module: 'legacy-store', paths: ['src/**']}],
+    true,
+  ]);
+});
+
+test('parseAdr drops an invalid examples shape from the rule', () => {
+  const markdown = madr({
+    rules: '\n  - id: R1\n    text: Store state exactly once.\n    examples:\n      conforms: true',
+  });
+  assert.equal(parseAdr(markdown).rules[0]!.examples, undefined);
+});
+
+test('lintAdrs reports an invalid rule examples shape as an error', () => {
+  const markdown = madr({
+    rules: '\n  - id: R1\n    text: Store state exactly once.\n    examples: not-a-mapping',
+  });
+  assert.equal(lintAdrs([parseAdr(markdown)]).some((finding) => finding.severity === 'error'), true);
+});
+
+test('parseAdr drops an invalid checks shape from the rule', () => {
+  const markdown = madr({
+    rules: '\n  - id: R1\n    text: Store state exactly once.\n    checks: not-a-list',
+  });
+  assert.equal(parseAdr(markdown).rules[0]!.checks, undefined);
+});
+
+test('lintAdrs reports an invalid rule checks shape as an error', () => {
+  const markdown = madr({
+    rules: '\n  - id: R1\n    text: Store state exactly once.\n    checks:\n      - kind: unknown_check',
+  });
+  assert.equal(lintAdrs([parseAdr(markdown)]).some((finding) => finding.severity === 'error'), true);
+});
+
+test('lintAdrs warns ADR_RULE_NO_EXAMPLES for an accepted rule without examples', () => {
+  const adr = parseAdr(madr());
+  assert.equal(
+    lintAdrs([adr]).some((finding) => finding.code === 'ADR_RULE_NO_EXAMPLES' && finding.severity === 'warning'),
+    true,
+  );
+});
+
+test('lintAdrs does not warn ADR_RULE_NO_EXAMPLES for a rule with examples', () => {
+  const markdown = madr({
+    rules:
+      '\n  - id: R1\n    text: Store state exactly once.\n' +
+      '    examples:\n      conforms: One state store.\n      contradicts: Two state stores.',
+  });
+  assert.equal(lintAdrs([parseAdr(markdown)]).some((finding) => finding.code === 'ADR_RULE_NO_EXAMPLES'), false);
 });

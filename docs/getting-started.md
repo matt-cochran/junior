@@ -171,9 +171,10 @@ junior doctor --online   # also verify the OpenRouter credential and credit
 #### `node worker.ts init`
 Idempotent project setup. It creates, only when absent:
 
-- `delivery.config.json` with the project defaults (`provider`, `model`, and the
-  pinned tested Pi version (1.5.2)). `junior update` raises an older
-  `pi.testedVersion` to the tested version and leaves a newer one alone.
+- `delivery.local.json` with your personal defaults (`provider`, `model`, and
+  the pinned tested Pi version (1.5.2)), when neither config file exists.
+  `junior update` raises an older `pi.testedVersion` to the tested version, in
+  whichever file holds the pin, and leaves a newer one alone.
 - `tasks/example-task.json` with a runnable example contract.
 - The packaged delegation skill under `.agents/skills/junior/` (Codex) and
   `.claude/skills/junior/` (Claude Code), copied from the canonical
@@ -181,15 +182,23 @@ Idempotent project setup. It creates, only when absent:
   the caller's working directory.
 
 Existing files are preserved and global auth/model configuration is never
-touched. `run` loads `delivery.config.json` from the task's resolved `cwd`; an
+touched. `run` loads the project config from the task's resolved `cwd`; an
 explicit task `provider`/`model` always takes precedence over the defaults.
+
+> **Two config files.** The committed `delivery.config.json` holds team policy,
+> such as the `adr` block, `isolationSetup` and `models`. The untracked
+> `delivery.local.json` holds personal and machine settings (`provider`,
+> `model`, `pi`, `jev`, `machine`). Every reader merges the local file over the
+> project file, key by key: objects merge, and any other value replaces. `junior
+> doctor` shows which file supplied each value. A project with only
+> `delivery.config.json` works unchanged.
 
 `init` reports readiness honestly: it runs the same checks as `doctor` and
 returns `ready` (Pi execution **and** skill install), plus `instructions` when
 something is missing.
 
 > **Project init keeps the checkout clean.** For the files it actually creates
-> it appends exact local exclusions to `.git/info/exclude`: `/delivery.config.json`,
+> it appends exact local exclusions to `.git/info/exclude`: `/delivery.local.json`,
 > `/tasks/example-task.json`, `/.delivery/`, and the specific installed
 > `junior` skill + manifest paths. A pre-existing untracked config, task or
 > skill is **not** excluded, so it stays visible as a source change; `.delivery/`

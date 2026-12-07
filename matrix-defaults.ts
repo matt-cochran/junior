@@ -21,6 +21,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { projectRoot, resolveHop } from './hop-context.ts';
 import { callHop } from './tools/tools.ts';
+import { readProjectConfig } from './project-config.ts';
 
 export type DefaultSource = 'explicit' | 'config' | 'store' | 'project' | 'discovered' | 'active' | 'default' | 'plan.list';
 
@@ -44,7 +45,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** The `matrix` block of `<root>/delivery.config.json`, keeping only well-typed keys. */
 export function matrixConfig(root: string): MatrixConfig {
-  const config = readJson(join(root, 'delivery.config.json'));
+  const config = readProjectConfig(root).config;
   const block = isRecord(config) ? config.matrix : undefined;
   if (!isRecord(block)) return {};
   const out: MatrixConfig = {};

@@ -16,6 +16,7 @@
 // ---------------------------------------------------------------------------
 
 import fs from 'node:fs';
+import { readProjectConfig } from './project-config.ts';
 import { runSync } from './spawn-sync.ts';
 import { dirname, join } from 'node:path';
 import { tests as testArtifacts } from './matrix.ts';
@@ -797,10 +798,12 @@ export function isCodeRosterPath(path: string, excludes: readonly string[]): boo
 
 /** Load `codemap.exclude` from `<dir>/delivery.config.json`, or the defaults. */
 export function loadCodeExcludes(dir: string): readonly string[] {
-  const configPath = join(dir, 'delivery.config.json');
-  if (!fs.existsSync(configPath)) return DEFAULT_CODE_EXCLUDES;
-  const config: unknown = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  if (!isRecord(config) || !isRecord(config.codemap) || !Array.isArray(config.codemap.exclude)) {
+  const project = readProjectConfig(dir);
+  const syntaxError = project.errors.find((error) => !error.message.includes('must contain a JSON object'));
+  if (syntaxError) throw Error(syntaxError.message);
+  if (!project.present.project && !project.present.local) return DEFAULT_CODE_EXCLUDES;
+  const config = project.config;
+  if (!isRecord(config.codemap) || !Array.isArray(config.codemap.exclude)) {
     return DEFAULT_CODE_EXCLUDES;
   }
   return config.codemap.exclude.map(String);

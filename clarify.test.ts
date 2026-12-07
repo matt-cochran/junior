@@ -184,6 +184,10 @@ test('clarificationApplies is false without a clarifying signal', () => {
   assert.equal(clarificationApplies({ decision: 'delegate', trigger: 'requires_frontier' }, null), false);
 });
 
+test('clarificationApplies is false for an advisory blocking assumption', () => {
+  assert.equal(clarificationApplies({ decision: 'advisory', trigger: 'blocking_assumptions' }, null), false);
+});
+
 // --- clarityGateApplies ----------------------------------------------------
 
 test('clarityGateApplies is true for an explicit workflow with an unclear contract', () => {

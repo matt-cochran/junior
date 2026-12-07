@@ -670,3 +670,40 @@ test("openHopSession close does not throw after a mid-session server exit", asyn
   await session.close();
 });
 
+
+// --- hop selection ------------------------------------------------------------
+
+test("call --hop selects the named Hop over ambiguous discovery", () => {
+  const root = tmpdir();
+  nestedProjectHop(root, "alpha");
+  const selected = nestedProjectHop(root, "beta");
+  runCli(["call", "--hop", selected, "fmeca", "state.get", "session_id=s1"], 30000, {}, { cwd: root });
+  const manifest = JSON.parse(fs.readFileSync(selected, "utf8"));
+  assert.equal(manifest.revision, 1);
+});
+
+test("JUNIOR_HOP selects the Hop when no --hop flag is given", () => {
+  const root = tmpdir();
+  nestedProjectHop(root, "alpha");
+  const selected = nestedProjectHop(root, "beta");
+  runCli(["call", "fmeca", "state.get", "session_id=s1"], 30000, { JUNIOR_HOP: selected }, { cwd: root });
+  const manifest = JSON.parse(fs.readFileSync(selected, "utf8"));
+  assert.equal(manifest.revision, 1);
+});
+
+test("--hop wins over JUNIOR_HOP", () => {
+  const root = tmpdir();
+  const selected = nestedProjectHop(root, "alpha");
+  const fromEnv = nestedProjectHop(root, "beta");
+  runCli(["call", "--hop", selected, "fmeca", "state.get", "session_id=s1"], 30000, { JUNIOR_HOP: fromEnv }, { cwd: root });
+  const manifest = JSON.parse(fs.readFileSync(selected, "utf8"));
+  assert.equal(manifest.revision, 1);
+});
+
+test("the ambiguous Hop error from tools call names the tools call selector", () => {
+  const root = tmpdir();
+  nestedProjectHop(root, "alpha");
+  nestedProjectHop(root, "beta");
+  const result = runCli(["call", "fmeca", "state.get", "session_id=s1"], 30000, {}, { cwd: root });
+  assert.match(cliJson(result).error.message, /junior tools call --hop <path>/);
+});

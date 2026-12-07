@@ -7,9 +7,8 @@
 // so callers never depend on a command line or a network client.
 // ---------------------------------------------------------------------------
 
-import fs from 'node:fs';
-import { join } from 'node:path';
 import { runSync } from './spawn-sync.ts';
+import { readProjectConfig } from './project-config.ts';
 
 export type TicketState = 'open' | 'closed' | 'all';
 
@@ -128,18 +127,10 @@ export function extractAcceptance(body: string): string[] {
 }
 
 function readConfigFile(root: string): unknown | null {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(join(root, 'delivery.config.json'), 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  }
-  try {
-    return JSON.parse(raw);
-  } catch (error) {
-    throw new Error(`delivery.config.json is not valid JSON: ${(error as Error).message}`);
-  }
+  const project = readProjectConfig(root);
+  if (project.errors.length > 0) throw new Error(project.errors[0].message);
+  if (!project.present.project && !project.present.local) return null;
+  return project.config;
 }
 
 function optionalString(block: Record<string, unknown>, field: string): string | undefined {

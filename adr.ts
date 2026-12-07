@@ -24,19 +24,13 @@
 
 import fs from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { analyze, type AnalysisInput } from './matrix-analyze.ts';
-import {
-  CROSSMATRIX_WRITE_SCHEMA_VERSION,
-  requestIdFor,
-  serverErrorDetail,
-  syncDimensions,
-  type SyncDimensionsResult,
-} from './matrix-sync.ts';
 import type { MatrixDimension } from './matrix.ts';
-import type { QcFinding, QcLink } from './link-qc.ts';
-import { callHop, loadHop, type CallOutcome } from './tools/tools.ts';
+import type { QcFinding } from './link-qc.ts';
+import type { callHop, loadHop } from './tools/tools.ts';
 import { createProjectJevClassifier, type GateClassifier } from './worker.ts';
 import { systemClock, type Clock } from './clock.ts';
+import { adrCheck, adrSync, loadAllRecords, renderAdrCheckMarkdown } from './adr-crossmatrix.ts';
+import { parseRuleBlock, parseRuleList, type ParsedRuleIssue } from './adr-rules.ts';
 
 const ADR_ID_PATTERN = /^ADR-(\d+)[a-z]?$/;
 const VALID_STATUSES = new Set<AdrStatus>(['proposed', 'accepted', 'superseded', 'deprecated']);
@@ -137,9 +131,29 @@ export function adrDiscoveryMessage(discovery: AdrDiscovery, config?: AdrPattern
 
 export type AdrStatus = 'proposed' | 'accepted' | 'superseded' | 'deprecated';
 
+/** ADR 0019: one example that follows the rule and one that breaks it. */
+export interface AdrRuleExamples {
+  conforms: string;
+  contradicts: string;
+}
+
+/** ADR 0019: a deterministic check a rule compiles to; it runs with no model. */
+export type CompiledCheck =
+  | {kind: 'forbid_import'; module: string; paths?: string[]}
+  | {kind: 'require_import'; module: string; paths?: string[]}
+  | {kind: 'forbid_pattern'; pattern: string; flags?: string; paths?: string[]}
+  | {kind: 'require_pattern'; pattern: string; flags?: string; paths?: string[]}
+  | {kind: 'name_pattern'; target: 'file' | 'function' | 'class'; pattern: string; paths?: string[]};
+
 export interface AdrRule {
   id: string;
   text: string;
+  /** ADR 0019: canary examples the judge must tell apart before the rule is checked. */
+  examples?: AdrRuleExamples;
+  /** ADR 0019: deterministic checks run before the judge. */
+  checks?: CompiledCheck[];
+  /** ADR 0019: the checks fully express the rule, so all passing means conforms. */
+  complete?: boolean;
 }
 
 export interface Adr {
@@ -150,12 +164,26 @@ export interface Adr {
   date: string;
   supersedes: string[];
   appliesTo: string[];
+  appliesToSymbols: string[];
   rules: AdrRule[];
   context: string;
   decision: string;
   consequences: string;
   /** Source path when the record was loaded from disk; '' otherwise. */
   path: string;
+}
+
+/** Rule-shape problems found while parsing; kept off AdrRule so its public type stays fixed. */
+const RULE_ISSUES = new WeakMap<Adr, ParsedRuleIssue[]>();
+
+/** Cut a label at a word boundary, marking the cut with an ellipsis. */
+export function cutLabel(text: string, maximum = 120): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (flat.length <= maximum) return flat;
+  const window = flat.slice(0, Math.max(1, maximum - 1));
+  const boundary = Math.max(window.lastIndexOf(' '), window.lastIndexOf('\t'));
+  if (boundary <= 0) return flat;
+  return `${window.slice(0, boundary).replace(/[\s,;:.\-]+$/, '')}…`;
 }
 
 export type AdrFindingSeverity = 'error' | 'warning';
@@ -222,7 +250,7 @@ export const ADR_USAGE = [
 // Front matter parsing (small YAML subset, no dependency)
 // ---------------------------------------------------------------------------
 
-function parseScalar(raw: string): string {
+export function parseScalar(raw: string): string {
   const value = raw.trim();
   if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
     try {
@@ -246,73 +274,180 @@ function parseInlineList(raw: string): string[] {
     .filter((entry) => entry.length > 0);
 }
 
+interface AppliesFields {
+  paths: string[];
+  symbols: string[];
+}
+
+function strictAppliesScalar(raw: string, key: string): string {
+  const value = raw.trim();
+  if (!/^["']/.test(value) && /^(?:true|false|null|~|-?\d+(?:\.\d+)?|\[|\{)/i.test(value)) {
+    throw new Error(`${key} entries must be strings, not ${value}`);
+  }
+  return parseScalar(value);
+}
+
+function parseStrictInlineList(raw: string, key: string): string[] {
+  const inner = raw.trim().replace(/^\[/, '').replace(/\]$/, '').trim();
+  if (!inner) return [];
+  return inner
+    .split(',')
+    .map((entry) => strictAppliesScalar(entry, key))
+    .filter((entry) => entry.length > 0);
+}
+
+/** Split a YAML flow mapping or sequence on its top-level commas. */
+export function splitFlowEntries(raw: string): string[] {
+  const inner = raw.trim().replace(/^[{\[]/, '').replace(/[}\]]$/, '');
+  const parts: string[] = [];
+  let current = '';
+  let depth = 0;
+  let quote: string | null = null;
+  for (const char of inner) {
+    if (quote !== null) {
+      current += char;
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") quote = char;
+    else if (char === '[' || char === '{') depth += 1;
+    else if (char === ']' || char === '}') depth -= 1;
+    if (char === ',' && depth === 0) {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  if (current.trim()) parts.push(current);
+  return parts;
+}
+
+function parseAppliesInlineMap(raw: string): AppliesFields {
+  const fields: AppliesFields = { paths: [], symbols: [] };
+  for (const part of splitFlowEntries(raw)) {
+    const colon = part.indexOf(':');
+    if (colon === -1) continue;
+    const key = part.slice(0, colon).trim();
+    if (key !== 'paths' && key !== 'symbols') continue;
+    const value = part.slice(colon + 1).trim();
+    const entries = value.startsWith('[')
+      ? parseStrictInlineList(value, `applies_to.${key}`)
+      : value ? [strictAppliesScalar(value, `applies_to.${key}`)] : [];
+    fields[key].push(...entries);
+  }
+  return fields;
+}
+
+function appliesEntries(value: unknown, key: string): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error(`${key} must be a list`);
+  return value.map((entry) => {
+    if (typeof entry !== 'string') throw new Error(`${key} entries must be strings`);
+    return entry.trim();
+  }).filter((entry) => entry.length > 0);
+}
+
+function appliesFieldsOf(data: Record<string, unknown>): AppliesFields {
+  const raw = data.applies_to;
+  if (raw === undefined) return { paths: [], symbols: [] };
+  if (Array.isArray(raw)) return { paths: appliesEntries(raw, 'applies_to'), symbols: [] };
+  if (typeof raw !== 'object' || raw === null) throw new Error('applies_to must be a list or a paths/symbols mapping');
+  const mapping = raw as Record<string, unknown>;
+  return {
+    paths: appliesEntries(mapping.paths, 'applies_to.paths'),
+    symbols: appliesEntries(mapping.symbols, 'applies_to.symbols'),
+  };
+}
+
 interface FrontMatter {
   data: Record<string, unknown>;
   body: string;
 }
 
+interface FrontMatterState {
+  data: Record<string, unknown>;
+  listKey: string | null;
+  rulesBlock: string[] | null;
+  applies: AppliesFields | null;
+  appliesChild: 'paths' | 'symbols' | null;
+}
+
+/** The value of a top-level `applies_to:` line; an empty value opens a nested block. */
+function appliesValue(state: FrontMatterState, value: string): unknown {
+  if (value.startsWith('{')) return parseAppliesInlineMap(value);
+  if (value.startsWith('[')) return parseStrictInlineList(value, 'applies_to');
+  if (value) return [strictAppliesScalar(value, 'applies_to')];
+  state.applies = { paths: [], symbols: [] };
+  return state.applies;
+}
+
+/** The value of a top-level `supersedes:` line; an empty value opens a list. */
+function supersedesValue(state: FrontMatterState, key: string, value: string): unknown {
+  if (value.startsWith('[')) return parseInlineList(value);
+  if (value) return [parseScalar(value)];
+  state.listKey = key;
+  return [];
+}
+
+function topLevelLine(state: FrontMatterState, line: string): void {
+  if (state.rulesBlock !== null) {
+    state.data.rules = parseRuleBlock(state.rulesBlock);
+    state.rulesBlock = null;
+  }
+  const colon = line.indexOf(':');
+  if (colon === -1) return;
+  const key = line.slice(0, colon).trim();
+  const value = line.slice(colon + 1).trim();
+  state.listKey = null;
+  state.applies = null;
+  state.appliesChild = null;
+  if (key === 'rules') {
+    state.data.rules = [];
+    if (value !== '[]') state.rulesBlock = [];
+  } else if (key === 'applies_to') {
+    state.data.applies_to = appliesValue(state, value);
+  } else if (key === 'supersedes') {
+    state.data[key] = supersedesValue(state, key, value);
+  } else {
+    state.data[key] = parseScalar(value);
+  }
+}
+
+function appliesLine(state: FrontMatterState, applies: AppliesFields, line: string): void {
+  const child = /^(paths|symbols)\s*:\s*(.*)$/.exec(line);
+  if (child) {
+    const name = child[1] as 'paths' | 'symbols';
+    state.appliesChild = name;
+    const value = child[2].trim();
+    const key = `applies_to.${name}`;
+    if (value.startsWith('[')) applies[name].push(...parseStrictInlineList(value, key));
+    else if (value) applies[name].push(strictAppliesScalar(value, key));
+    return;
+  }
+  if (!line.startsWith('-')) return;
+  const name = state.appliesChild ?? 'paths';
+  state.appliesChild = name;
+  applies[name].push(strictAppliesScalar(line.replace(/^-\s*/, ''), `applies_to.${name}`));
+}
+
+function frontMatterLine(state: FrontMatterState, rawLine: string): void {
+  const line = rawLine.trim();
+  if (!line || line.startsWith('#')) return;
+  const indent = rawLine.length - rawLine.trimStart().length;
+  if (indent === 0) topLevelLine(state, line);
+  else if (state.applies) appliesLine(state, state.applies, line);
+  else if (state.rulesBlock !== null) state.rulesBlock.push(rawLine);
+  else if (state.listKey && line.startsWith('-')) (state.data[state.listKey] as string[]).push(parseScalar(line.replace(/^-\s*/, '')));
+}
+
 function parseFrontMatter(markdown: string): FrontMatter {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(markdown);
   if (!match) throw new Error('ADR is missing YAML front matter');
-  const data: Record<string, unknown> = {};
-  let listKey: string | null = null;
-  let inRules = false;
-  let currentRule: Record<string, unknown> | null = null;
-
-  for (const rawLine of match[1].split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    const indent = rawLine.length - rawLine.trimStart().length;
-
-    if (indent === 0) {
-      const colon = line.indexOf(':');
-      if (colon === -1) continue;
-      const key = line.slice(0, colon).trim();
-      const value = line.slice(colon + 1).trim();
-      listKey = null;
-      inRules = false;
-      currentRule = null;
-
-      if (key === 'rules') {
-        if (value && value !== '[]') {
-          data.rules = [];
-        } else {
-          data.rules = [];
-          inRules = value !== '[]';
-        }
-      } else if (key === 'supersedes' || key === 'applies_to') {
-        if (value.startsWith('[')) data[key] = parseInlineList(value);
-        else if (value) data[key] = [parseScalar(value)];
-        else {
-          data[key] = [];
-          listKey = key;
-        }
-      } else {
-        data[key] = parseScalar(value);
-      }
-      continue;
-    }
-
-    if (inRules) {
-      if (line.startsWith('-')) {
-        currentRule = {};
-        (data.rules as Record<string, unknown>[]).push(currentRule);
-        const rest = line.replace(/^-\s*/, '');
-        const colon = rest.indexOf(':');
-        if (colon !== -1) currentRule[rest.slice(0, colon).trim()] = parseScalar(rest.slice(colon + 1));
-      } else if (currentRule) {
-        const colon = line.indexOf(':');
-        if (colon !== -1) currentRule[line.slice(0, colon).trim()] = parseScalar(line.slice(colon + 1));
-      }
-      continue;
-    }
-
-    if (listKey && line.startsWith('-')) {
-      (data[listKey] as string[]).push(parseScalar(line.replace(/^-\s*/, '')));
-    }
-  }
-
-  return { data, body: markdown.slice(match[0].length) };
+  const state: FrontMatterState = { data: {}, listKey: null, rulesBlock: null, applies: null, appliesChild: null };
+  for (const rawLine of match[1].split(/\r?\n/)) frontMatterLine(state, rawLine);
+  if (state.rulesBlock !== null) state.data.rules = parseRuleBlock(state.rulesBlock);
+  return { data: state.data, body: markdown.slice(match[0].length) };
 }
 
 function bodySection(body: string, heading: string): string {
@@ -335,26 +470,27 @@ export function parseAdr(markdown: string, path = ''): Adr {
     const id = String(data.id ?? '').trim();
     if (!id) throw new Error('ADR front matter requires an id');
     const idMatch = ADR_ID_PATTERN.exec(id);
-    const rules = Array.isArray(data.rules)
-      ? (data.rules as Array<Record<string, unknown>>).map((rule) => ({
-          id: String(rule.id ?? '').trim(),
-          text: String(rule.text ?? '').trim(),
-        }))
-      : [];
-    return {
+    const parsedRules = Array.isArray(data.rules)
+      ? parseRuleList(data.rules as Array<Record<string, unknown>>)
+      : {rules: [], issues: []};
+    const applies = appliesFieldsOf(data);
+    const adr: Adr = {
       id,
       number: idMatch ? Number(idMatch[1]) : Number.NaN,
       title: String(data.title ?? '').trim(),
       status: String(data.status ?? 'proposed').trim() as AdrStatus,
       date: String(data.date ?? '').trim(),
       supersedes: stringList(data.supersedes),
-      appliesTo: stringList(data.applies_to),
-      rules,
+      appliesTo: applies.paths,
+      appliesToSymbols: applies.symbols,
+      rules: parsedRules.rules,
       context: bodySection(body, 'Context'),
       decision: bodySection(body, 'Decision'),
       consequences: bodySection(body, 'Consequences'),
       path,
     };
+    if (parsedRules.issues.length > 0) RULE_ISSUES.set(adr, parsedRules.issues);
+    return adr;
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     throw new Error(path ? `${path}: ${reason}` : reason);
@@ -413,12 +549,23 @@ export function lintAdrs(
         );
       }
     }
+    for (const issue of RULE_ISSUES.get(adr) ?? []) {
+      findings.push(
+        finding('error', adr.id, 'invalid-rule-field', `${adr.id}/${issue.ruleId}: invalid ${issue.field}: ${issue.reason}`),
+      );
+    }
     if (adr.status === 'accepted') {
       if (adr.rules.length === 0) {
         findings.push(finding('error', adr.id, 'missing-rules', `${adr.id} is accepted but has no rules`));
       }
       if (!foreign && adr.appliesTo.length === 0) {
         findings.push(finding('error', adr.id, 'missing-applies-to', `${adr.id} is accepted but has no applies_to`));
+      }
+      for (const rule of adr.rules) {
+        if (rule.examples !== undefined) continue;
+        findings.push(
+          finding('warning', adr.id, 'ADR_RULE_NO_EXAMPLES', `${adr.id}/${rule.id} has no examples; add conforms and contradicts examples`),
+        );
       }
     }
   }
@@ -518,8 +665,8 @@ export function adrDimension(adrs: Adr[]): MatrixDimension {
     for (const rule of adr.rules) {
       members.push({
         id: `adr:${adr.id}/${rule.id}`,
-        label: rule.text.slice(0, 120) || rule.id,
-        attributes: { adr: adr.id, rule: rule.id, status: adr.status, appliesTo: adr.appliesTo },
+        label: cutLabel(rule.text, 120) || rule.id,
+        attributes: { adr: adr.id, rule: rule.id, status: adr.status, appliesTo: adr.appliesTo, appliesToSymbols: adr.appliesToSymbols },
       });
     }
   }
@@ -530,7 +677,7 @@ export function adrDimension(adrs: Adr[]): MatrixDimension {
 // Scoping
 // ---------------------------------------------------------------------------
 
-function normalizePath(input: string): string {
+export function normalizePath(input: string): string {
   return input.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
 }
 
@@ -582,7 +729,7 @@ export function globToRegExp(glob: string): RegExp {
   return new RegExp(`${source}$`);
 }
 
-function isMemberRef(entry: string): boolean {
+export function isMemberRef(entry: string): boolean {
   const colon = entry.indexOf(':');
   if (colon === -1) return false;
   return MEMBER_PREFIXES.includes(entry.slice(0, colon));
@@ -603,367 +750,6 @@ export function changedFilesFromResult(resultPath: string): string[] {
 }
 
 // ---------------------------------------------------------------------------
-// Crossmatrix read helpers (code-map members)
-// ---------------------------------------------------------------------------
-
-interface CrossmatrixQuery {
-  kind: string;
-  [key: string]: unknown;
-}
-
-function isRecord(value: unknown): value is Record<string, any> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-async function query(call: typeof callHop, hopPath: string, modelId: string, q: CrossmatrixQuery): Promise<unknown> {
-  const outcome = await call(hopPath, 'crossmatrix', {
-    tool: 'crossmatrix.query',
-    arguments: { request: { schemaVersion: CROSSMATRIX_WRITE_SCHEMA_VERSION, modelId, query: q } },
-  });
-  if (!outcome.ok) {
-    const detail = serverErrorDetail(outcome) ?? outcome.error?.message ?? outcome.note ?? 'unknown error';
-    throw new Error(`adr check ${q.kind} failed: ${detail}`);
-  }
-  return outcome.result;
-}
-
-function nextCursorOf(page: unknown): string | undefined {
-  if (!isRecord(page)) return undefined;
-  const next = page.nextCursor;
-  if (next === undefined || next === null || next === '') return undefined;
-  return String(next);
-}
-
-/** Members linked out of `member` to `loc:` code locations, via `trace`. */
-async function loadMemberPaths(
-  call: typeof callHop,
-  hopPath: string,
-  modelId: string,
-  member: string,
-): Promise<string[]> {
-  const paths = new Set<string>();
-  try {
-    let cursor: string | undefined;
-    do {
-      const q: CrossmatrixQuery = { kind: 'trace', member };
-      if (cursor !== undefined) q.cursor = cursor;
-      const page = await query(call, hopPath, modelId, q);
-      const hops = isRecord(page) && Array.isArray(page.hops) ? page.hops : [];
-      for (const hop of hops) {
-        if (!isRecord(hop)) continue;
-        if (hop.direction && hop.direction !== 'out') continue;
-        const endpoint = typeof hop.member === 'string' ? hop.member : '';
-        if (endpoint.startsWith('loc:')) paths.add(endpoint.slice(4));
-      }
-      cursor = nextCursorOf(page);
-    } while (cursor !== undefined);
-  } catch {
-    /* an unresolved member contributes no targets */
-  }
-  return [...paths].sort();
-}
-
-/** All `loc:` code members of the model, linked by any code-map relation. */
-async function loadCodeMembers(call: typeof callHop, hopPath: string, modelId: string): Promise<string[]> {
-  const paths = new Set<string>();
-  let relations: Array<Record<string, unknown>> = [];
-  try {
-    const described = await query(call, hopPath, modelId, { kind: 'describe' });
-    const doc = isRecord(described) && isRecord(described.describe) ? described.describe : {};
-    relations = Array.isArray(doc.relations) ? (doc.relations as Array<Record<string, unknown>>) : [];
-  } catch {
-    return [];
-  }
-  for (const relation of relations) {
-    const relationId = typeof relation.id === 'string' ? relation.id : '';
-    if (!relationId) continue;
-    try {
-      let cursor: string | undefined;
-      do {
-        const q: CrossmatrixQuery = { kind: 'slice', relationId };
-        if (cursor !== undefined) q.cursor = cursor;
-        const page = await query(call, hopPath, modelId, q);
-        const cells = isRecord(page) && Array.isArray(page.cells) ? page.cells : [];
-        for (const cell of cells) {
-          if (!isRecord(cell)) continue;
-          for (const endpoint of [cell.from, cell.to]) {
-            if (typeof endpoint === 'string' && endpoint.startsWith('loc:')) paths.add(endpoint.slice(4));
-          }
-        }
-        cursor = nextCursorOf(page);
-      } while (cursor !== undefined);
-    } catch {
-      /* a relation that does not support slice contributes nothing */
-    }
-  }
-  return [...paths].sort();
-}
-
-// ---------------------------------------------------------------------------
-// adr check
-// ---------------------------------------------------------------------------
-
-function toLink(pair: AdrCheckPair): QcLink {
-  return {
-    from: `adr:${pair.adrId}/${pair.ruleId}`,
-    to: `loc:${pair.target}`,
-    relation: 'adr-conformance',
-    observation: pair.optionId ?? 'unknown',
-    confidence: pair.confidence,
-    rationale: `Jev judged ${pair.ruleId} on ${pair.target}`,
-    excerpts: [pair.rule],
-    observedAt: null,
-  };
-}
-
-function makeFinding(kind: QcFinding['kind'], action: QcFinding['suggestedAction'], pair: AdrCheckPair, reason: string): QcFinding {
-  const entry: QcFinding = { id: '', kind, link: toLink(pair), reason, suggestedAction: action };
-  if (pair.probability !== null) entry.probability = pair.probability;
-  return entry;
-}
-
-/**
- * Read one ADR folder without requiring front matter in every file. The two
- * imports are dynamic so `adr.ts` and `adr-foreign.ts` never depend on each
- * other's exports at module initialisation.
- */
-async function loadAllRecords(dir: string, filePattern?: string): Promise<Adr[]> {
-  const [{loadAllAdrs}, {detectFilePattern}] = await Promise.all([
-    import('./adr-foreign.ts'),
-    import('./adr-config.ts'),
-  ]);
-  const pattern = filePattern ?? detectFilePattern(dir);
-  return loadAllAdrs(dir, pattern === undefined ? undefined : {filePattern: pattern});
-}
-
-/**
- * Score every scoped (rule, code member) pair and turn contradictions and
- * low-confidence cells into review-queue findings. Nothing is written unless
- * `record` is set.
- */
-export async function adrCheck(options: AdrCheckOptions): Promise<AdrCheckResult> {
-  const call = options.deps?.callHop ?? callHop;
-  const load = options.deps?.loadHop ?? loadHop;
-  const adrs = (await loadAllRecords(options.dir, options.filePattern)).filter((adr) => adr.status === 'accepted');
-
-  let changed: string[] | null = options.changedFiles ? [...options.changedFiles].map(normalizePath) : null;
-  if (!changed && options.resultPath) changed = changedFilesFromResult(options.resultPath);
-
-  const codeMembersCache: { value: string[] | null } = { value: null };
-  const allCodeMembers = async (): Promise<string[]> => {
-    if (codeMembersCache.value) return codeMembersCache.value;
-    if (!options.hopPath || !options.modelId) return [];
-    codeMembersCache.value = await loadCodeMembers(call, options.hopPath, options.modelId);
-    return codeMembersCache.value;
-  };
-
-  const targetsFor = async (adr: Adr): Promise<string[]> => {
-    const targets = new Set<string>();
-    for (const entry of adr.appliesTo) {
-      if (isMemberRef(entry) && !entry.startsWith('loc:')) {
-        if (!options.hopPath || !options.modelId) continue;
-        const resolved = await loadMemberPaths(call, options.hopPath, options.modelId, entry);
-        for (const path of resolved) if (!changed || changed.includes(path)) targets.add(path);
-      } else {
-        const pool = changed ?? (await allCodeMembers());
-        for (const path of pool) if (matchesAppliesTo(entry, path)) targets.add(path);
-      }
-    }
-    return [...targets].sort();
-  };
-
-  const pairs: AdrCheckPair[] = [];
-  for (const adr of adrs) {
-    const targets = await targetsFor(adr);
-    if (targets.length === 0) continue;
-    const criteria = targets.map((target) => ({
-      id: target,
-      label: target,
-      question: `The code location "${target}" — does it conform to this architecture decision rule?`,
-      weight: 1,
-      scale: CONFORMANCE_SCALE.map((option) => ({ ...option })),
-    }));
-    for (const rule of adr.rules) {
-      const input: AnalysisInput = {
-        items: [{ id: `${adr.id}/${rule.id}`, label: rule.text }],
-        criteria,
-      };
-      const result = await analyze({
-        input,
-        classify: options.classify,
-        deps: { callHop: call, loadHop: load },
-      });
-      for (const cell of result.cells) {
-        pairs.push({
-          adrId: adr.id,
-          ruleId: rule.id,
-          rule: rule.text,
-          target: cell.criterionId,
-          optionId: cell.optionId,
-          probability: cell.probability,
-          confidence: cell.confidence,
-          known: cell.known,
-        });
-      }
-    }
-  }
-
-  const findings: QcFinding[] = [];
-  for (const pair of pairs) {
-    if (pair.optionId === 'contradicts') {
-      findings.push(makeFinding('contradiction', 'investigate', pair, `${pair.adrId}/${pair.ruleId} contradicts ${pair.target}`));
-    } else if (!pair.known) {
-      findings.push(makeFinding('uncertain', 'investigate', pair, `conformance of ${pair.adrId}/${pair.ruleId} to ${pair.target} is uncertain`));
-    }
-  }
-
-  let recorded = 0;
-  if (options.record) {
-    if (!options.hopPath || !options.modelId) throw new Error('adr check --record requires --hop <hop.json> and --model <modelId>');
-    recorded = await recordConformance({
-      adrs,
-      pairs,
-      hopPath: options.hopPath,
-      modelId: options.modelId,
-      deps: { callHop: call, loadHop: load },
-    });
-  }
-
-  return { modelId: options.modelId ?? '', pairs, findings, recorded };
-}
-
-// ---------------------------------------------------------------------------
-// adr sync / record
-// ---------------------------------------------------------------------------
-
-export interface AdrSyncOptions {
-  hopPath: string;
-  modelId: string;
-  dir: string;
-  /** File-name pattern override; detected from the directory when omitted. */
-  filePattern?: string;
-  deps?: AdrDeps;
-}
-
-/** Publish accepted ADR rules as an `adr` dimension. */
-export async function adrSync(options: AdrSyncOptions): Promise<SyncDimensionsResult> {
-  const adrs = await loadAllRecords(options.dir, options.filePattern);
-  return syncDimensions({
-    hopPath: options.hopPath,
-    modelId: options.modelId,
-    dimensions: [adrDimension(adrs)],
-    deps: options.deps,
-  });
-}
-
-interface RecordConformanceOptions {
-  adrs: Adr[];
-  pairs: AdrCheckPair[];
-  hopPath: string;
-  modelId: string;
-  deps?: AdrDeps;
-}
-
-async function sendCommand(
-  call: typeof callHop,
-  hopPath: string,
-  modelId: string,
-  op: Record<string, unknown>,
-  requestId: string,
-): Promise<void> {
-  const request = {
-    schemaVersion: CROSSMATRIX_WRITE_SCHEMA_VERSION,
-    requestId,
-    modelId,
-    actor: { actorType: 'system', persona: 'model_admin' },
-    op,
-  };
-  const outcome: CallOutcome = await call(hopPath, 'crossmatrix', {
-    tool: 'crossmatrix.command',
-    arguments: { request },
-  });
-  if (!outcome.ok) {
-    const detail = serverErrorDetail(outcome) ?? outcome.error?.message ?? outcome.note ?? 'unknown error';
-    throw new Error(`adr conformance ${String(op.kind)} failed: ${detail}`);
-  }
-}
-
-async function recordConformance(options: RecordConformanceOptions): Promise<number> {
-  const call = options.deps?.callHop ?? callHop;
-  await syncDimensions({
-    hopPath: options.hopPath,
-    modelId: options.modelId,
-    dimensions: [adrDimension(options.adrs)],
-    deps: options.deps,
-  });
-
-  const levels = CONFORMANCE_SCALE.map((option) => ({ id: option.id, label: option.label }));
-  const version = levels.map((entry) => entry.id).join(',');
-  await sendCommand(
-    call,
-    options.hopPath,
-    options.modelId,
-    { kind: 'scale.declare', scale: { id: 'adr-conformance', mode: 'categorical', levels } },
-    requestIdFor(options.modelId, 'scale.declare', 'adr-conformance', version),
-  );
-  await sendCommand(
-    call,
-    options.hopPath,
-    options.modelId,
-    { kind: 'relation.declare', relationId: 'adr-conformance', from: 'adr', to: 'code', relationType: 'conforms', scale: 'adr-conformance', coveragePolicy: 'none' },
-    requestIdFor(options.modelId, 'relation.declare', 'adr-conformance', 'adr|code|conforms'),
-  );
-
-  let recorded = 0;
-  for (const pair of options.pairs) {
-    if (pair.optionId === null) continue;
-    const from = `adr:${pair.adrId}/${pair.ruleId}`;
-    const to = `loc:${pair.target}`;
-    const content = `${from}|${to}|${pair.optionId}|${pair.probability}`;
-    await sendCommand(
-      call,
-      options.hopPath,
-      options.modelId,
-      {
-        kind: 'observe',
-        relationId: 'adr-conformance',
-        from,
-        to,
-        observation: pair.optionId,
-        provenanceClass: 'jev',
-        confidence: pair.confidence ?? 'low',
-        evidence: [
-          {
-            sourceRef: { system: 'junior', sourceType: 'adr', sourceRef: from, locator: pair.target },
-            locator: pair.target,
-            excerpt: pair.rule,
-          },
-        ],
-        rationale: `Jev judged ${pair.ruleId} on ${pair.target} with probability ${pair.probability}`,
-      },
-      requestIdFor(options.modelId, 'observe', 'adr-conformance', content),
-    );
-    recorded += 1;
-  }
-  return recorded;
-}
-
-// ---------------------------------------------------------------------------
-// Markdown
-// ---------------------------------------------------------------------------
-
-export function renderAdrCheckMarkdown(result: AdrCheckResult): string {
-  const lines = ['# ADR conformance', '', `| ADR | Rule | Target | Verdict | Confidence |`, '| --- | --- | --- | --- | --- |'];
-  for (const pair of result.pairs) {
-    lines.push(`| ${pair.adrId} | ${pair.ruleId} | ${pair.target} | ${pair.optionId ?? 'unknown'} | ${pair.confidence ?? 'n/a'} |`);
-  }
-  lines.push('', '## Review', '');
-  if (result.findings.length === 0) lines.push('_No findings._');
-  else for (const entry of result.findings) lines.push(`- ${entry.kind}: ${entry.reason}`);
-  return `${lines.join('\n')}\n`;
-}
-
-// ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
 
@@ -971,7 +757,7 @@ function defaultAdrDir(): string {
   return join(process.cwd(), 'docs', 'adr');
 }
 
-function message(err: unknown): string {
+export function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
@@ -1138,3 +924,5 @@ export async function runAdr(argv: string[], options: RunAdrOptions = {}): Promi
     return 1;
   }
 }
+
+export { adrCheck, adrSync, renderAdrCheckMarkdown, type AdrSyncOptions } from './adr-crossmatrix.ts';

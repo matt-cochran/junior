@@ -153,3 +153,86 @@ export function lexicallyRelevant(adr: Adr, subject: GateSubject): boolean {
   for (const word of subjectWords) if (adrWords.has(word)) return true;
   return false;
 }
+
+// ---------------------------------------------------------------------------
+// #308: language / layer pre-filter
+// ---------------------------------------------------------------------------
+
+/** A language family a rule can be specific to and a file can belong to. */
+export type LanguageFamily = 'dotnet' | 'web' | 'python' | 'go' | 'rust' | 'jvm';
+
+const FAMILY_EXTENSIONS: Record<LanguageFamily, RegExp> = {
+  dotnet: /\.(cs|csx|csproj|fs|fsx|fsproj|vb|vbproj|razor|cshtml|sln|props|targets)$/i,
+  web: /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|svelte|css|scss|sass|less|html?)$/i,
+  python: /\.(py|pyi|ipynb)$/i,
+  go: /\.go$/i,
+  rust: /\.rs$/i,
+  jvm: /\.(java|kt|kts|scala|groovy|gradle)$/i,
+};
+
+/**
+ * Strong signals only: a code fence language, a file extension, a language,
+ * runtime or framework name. Layer words ("frontend", "backend", "component")
+ * are deliberately not signals: "the backend must never trust frontend input"
+ * governs backend code.
+ */
+const FAMILY_SIGNALS: Record<LanguageFamily, RegExp[]> = {
+  dotnet: [/```\s*(?:csharp|cs|c#|fsharp|f#|vb)\b/i, /(?<![\w])C#/, /(?<![\w])\.NET\b/, /\bdotnet\b/i, /\b[\w-]+\.(?:cs|csproj|sln|razor|cshtml)\b/i, /\bASP\.NET\b/i, /\bEF Core\b|\bEntity Framework\b/i, /\bNuGet\b/i, /\bxUnit\b|\bNUnit\b|\bMSTest\b/i, /\bMediatR\b/, /\bRoslyn\b/i, /\bBlazor\b/i],
+  web: [/```\s*(?:typescript|ts|tsx|javascript|js|jsx|vue|svelte|css|scss|html)\b/i, /\bTypeScript\b/i, /\bJavaScript\b/i, /\bReact\b/, /\b[\w-]+\.(?:tsx?|jsx?|mjs|cjs|vue|svelte|scss)\b/i, /\bStorybook\b/i, /\bVitest\b|\bJest\b|\bCypress\b|\bPlaywright\b/i, /\bTailwind\b/i, /\bVite\b/, /\bnpm\b/, /\bJSX\b|\bTSX\b/, /\bNode\.js\b/i, /\bNext\.js\b|\bAngular\b|\bVue\b|\bSvelte\b/],
+  python: [/```\s*(?:python|py)\b/i, /\bPython\b/, /\b[\w-]+\.py\b/, /\bpytest\b|\bDjango\b|\bFastAPI\b|\bFlask\b/],
+  go: [/```\s*go\b/i, /\bGolang\b/i, /\b[\w-]+\.go\b/],
+  rust: [/```\s*rust\b/i, /\bRust\b/, /\bCargo\b/, /\b[\w-]+\.rs\b/],
+  jvm: [/```\s*(?:java|kotlin|scala)\b/i, /\bJava\b(?!Script)/, /\bKotlin\b/, /\b[\w-]+\.(?:java|kt)\b/, /\bSpring Boot\b|\bMaven\b|\bGradle\b/],
+};
+
+const FAMILIES = Object.keys(FAMILY_EXTENSIONS) as LanguageFamily[];
+
+/** The language family of a path by extension; null for anything else (docs, config, scripts, SQL). */
+export function languageFamilyOf(path: string): LanguageFamily | null {
+  for (const family of FAMILIES) if (FAMILY_EXTENSIONS[family].test(path)) return family;
+  return null;
+}
+
+const ruleFamilyCache = new WeakMap<Adr, Map<string, ReadonlySet<LanguageFamily>>>();
+
+/**
+ * The language families an ADR rule is specific to: strong signals in the
+ * rule text, the ADR title and decision, and extension globs in applies_to.
+ * Empty means the rule is language-neutral and is judged against every file.
+ */
+export function ruleLanguageFamilies(adr: Adr, rule: { id: string; text: string }): ReadonlySet<LanguageFamily> {
+  let byRule = ruleFamilyCache.get(adr);
+  if (!byRule) {
+    byRule = new Map();
+    ruleFamilyCache.set(adr, byRule);
+  }
+  const cached = byRule.get(rule.id);
+  if (cached) return cached;
+  const text = [adr.title, adr.decision, rule.text].join('\n');
+  const families = new Set<LanguageFamily>();
+  for (const family of FAMILIES) if (FAMILY_SIGNALS[family].some((signal) => signal.test(text))) families.add(family);
+  for (const glob of adr.appliesTo) {
+    const family = languageFamilyOf(glob.replace(/[{}]/g, ''));
+    if (family) families.add(family);
+  }
+  byRule.set(rule.id, families);
+  return families;
+}
+
+/**
+ * #308: true when a rule clearly cannot apply to a subject because the rule is
+ * specific to other languages: the rule has at least one language signal, and
+ * every file of the subject has a known language outside them. Ambiguous pairs
+ * (a neutral rule, a file of unknown language, a mixed subject) return false
+ * and are judged.
+ */
+export function languageMismatch(adr: Adr, rule: { id: string; text: string }, subject: GateSubject): boolean {
+  const files = subject.files ?? [];
+  if (files.length === 0) return false;
+  const families = ruleLanguageFamilies(adr, rule);
+  if (families.size === 0) return false;
+  return files.every((file) => {
+    const family = languageFamilyOf(file);
+    return family !== null && !families.has(family);
+  });
+}

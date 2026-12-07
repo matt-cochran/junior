@@ -4,19 +4,20 @@ import { readFileSync } from 'node:fs';
 import type { Adr } from './adr.ts';
 import { readAdrConfig, proposeAdrConfig } from './adr-config.ts';
 import { loadGateAdrs, resolveGateConfig } from './worker-adr-gate.ts';
-import { adrContentHash } from './adr-ledger.ts';
+import { adrContentHash, appendDecision, isRevoke, readLedger } from './adr-ledger.ts';
 import {
   findingsForRule, recordGateDecision, recordRuleDecision,
   type AdrGateFinding, type GateDecisionInput,
 } from './adr-gate.ts';
 import {
-  output, failure, valueAfter, flagSet, latestPath,
+  output, failure, valueAfter, flagSet, latestPath, currentNow,
   type AdrCliDeps,
 } from './adr-cli-common.ts';
 
 export async function runDecide(argv: string[], deps: AdrCliDeps): Promise<number> {
   const root = deps.cwd ?? process.cwd();
   const out = output(deps);
+  if (flagSet(argv, '--revoke')) return runRevoke(argv, deps);
   const id = argv.find((arg) => !arg.startsWith('--') && !argv[argv.indexOf(arg) - 1]?.startsWith('--'));
   const ruleLevel = !id && (flagSet(argv, '--adr') || flagSet(argv, '--rule'));
   if (!id && !ruleLevel) {
@@ -69,6 +70,50 @@ export async function runDecide(argv: string[], deps: AdrCliDeps): Promise<numbe
   };
   const decision = recordGateDecision(root, finding, input);
   out(`${decision.id}\n`);
+  return 0;
+}
+
+/** #312: append a revoke that invalidates one recorded decision. */
+function runRevoke(argv: string[], deps: AdrCliDeps): number {
+  const root = deps.cwd ?? process.cwd();
+  const out = output(deps);
+  const id = valueAfter(argv, '--revoke');
+  if (id === undefined || id.startsWith('--')) {
+    return failure(out, '--revoke needs a decision id such as adrd-0123456789ab');
+  }
+  const conflicting = ['--override', '--amend', '--revise'].find((flag) => flagSet(argv, flag));
+  if (conflicting) return failure(out, `--revoke cannot be combined with ${conflicting}`);
+  const by = valueAfter(argv, '--by');
+  if (by === undefined || by.startsWith('--') || by.trim() === '') {
+    return failure(out, 'a revoke needs --by <who>');
+  }
+  const reason = valueAfter(argv, '--reason');
+  if (reason === undefined || reason.startsWith('--') || reason.trim() === '') {
+    return failure(out, 'a revoke needs --reason <text>');
+  }
+
+  const entries = readLedger(root);
+  const revoked = entries.find((entry) => entry.id === id);
+  if (!revoked) return failure(out, `unknown decision ${id}`);
+  if (isRevoke(revoked)) return failure(out, `${id} is a revoke and cannot be revoked`);
+  if (entries.some((entry) => entry.supersedes === id)) {
+    return failure(out, `${id} is already revoked or superseded`);
+  }
+
+  const revoke = appendDecision(root, {
+    by: by.trim(),
+    stage: revoked.stage,
+    adrId: revoked.adrId,
+    ruleId: revoked.ruleId,
+    target: revoked.target,
+    verdict: revoked.verdict,
+    decision: 'revoke',
+    rationale: reason,
+    supersedes: revoked.id,
+    standing: false,
+    ...(revoked.subject !== undefined ? {subject: revoked.subject} : {}),
+  }, {now: currentNow(deps)});
+  out(`revoked ${revoked.id} (${revoked.adrId}/${revoked.ruleId} ${revoked.target}) as ${revoke.id}\n`);
   return 0;
 }
 
@@ -142,8 +187,13 @@ function runRuleDecide(
     document = undefined;
   }
   const findings: AdrGateFinding[] = Array.isArray(document?.findings) ? document.findings : [];
-  const scope = {adrId, ...(ruleId !== undefined ? {ruleId} : {})};
-  const covered = findingsForRule(findings, scope);
+  const covered = findingsForRule(findings, {adrId, ...(ruleId !== undefined ? {ruleId} : {})});
+  const checkSubject = covered[0]?.subject ?? findings[0]?.subject;
+  const scope = {
+    adrId,
+    ...(ruleId !== undefined ? {ruleId} : {}),
+    ...(checkSubject !== undefined ? {subject: checkSubject} : {}),
+  };
   const label = ruleId === undefined ? `${adrId} (every rule)` : `${adrId}/${ruleId}`;
   const standing = flagSet(argv, '--standing');
   if (covered.length === 0 && !standing) {

@@ -53,13 +53,17 @@ function key(overrides: Record<string, unknown> = {}) {
     ruleId: 'R1',
     target: 'src/store.ts',
     deliverable: 'D1',
+    stage: 'design',
+    verdict: 'contradicts',
     ...overrides,
   } as {
     adrId: string;
     ruleId: string;
     target: string;
     deliverable?: string;
-    stage?: 'design' | 'implementation' | 'ticket';
+    stage: 'design' | 'implementation' | 'ticket';
+    verdict: 'contradicts' | 'uncertain' | 'conforms' | 'not_applicable';
+    subject?: string;
   };
 }
 
@@ -315,4 +319,95 @@ test('#291: a ticket-stage ADR-level entry is carried forward for any rule', () 
 
 test('#291: appendDecision rejects an ADR-level rule with a specific target', () => {
   assert.throws(() => appendDecision(rootDir(), decision({ruleId: ANY_RULE})), /target \*/);
+});
+
+test('#312: a non-standing wildcard override clears the same check re-run', () => {
+  const root = rootDir();
+  const stored = appendDecision(
+    root,
+    decision({deliverable: undefined, stage: 'implementation', verdict: 'uncertain', subject: 'implementation:abc', target: ANY_TARGET}),
+    {clock: () => NOW},
+  );
+  const later = key({deliverable: undefined, stage: 'implementation', verdict: 'uncertain', subject: 'implementation:abc', target: 'src/other.ts'});
+  assert.equal(activeDecision(readLedger(root), later, ctx())?.id, stored.id);
+});
+
+test('#312: a non-standing override does not clear a finding from another stage', () => {
+  const root = rootDir();
+  appendDecision(
+    root,
+    decision({deliverable: undefined, stage: 'implementation', verdict: 'uncertain', subject: 'implementation:abc', target: ANY_TARGET}),
+    {clock: () => NOW},
+  );
+  const design = key({deliverable: undefined, stage: 'design', verdict: 'uncertain', subject: 'implementation:abc'});
+  assert.equal(activeDecision(readLedger(root), design, ctx()), null);
+});
+
+test('#312: a non-standing uncertain override does not clear a contradicts finding', () => {
+  const root = rootDir();
+  appendDecision(
+    root,
+    decision({deliverable: undefined, stage: 'implementation', verdict: 'uncertain', subject: 'implementation:abc', target: ANY_TARGET}),
+    {clock: () => NOW},
+  );
+  const contradicting = key({deliverable: undefined, stage: 'implementation', verdict: 'contradicts', subject: 'implementation:abc'});
+  assert.equal(activeDecision(readLedger(root), contradicting, ctx()), null);
+});
+
+test('#312: a non-standing override does not clear a finding from another subject', () => {
+  const root = rootDir();
+  appendDecision(
+    root,
+    decision({deliverable: undefined, stage: 'implementation', verdict: 'uncertain', subject: 'implementation:abc', target: ANY_TARGET}),
+    {clock: () => NOW},
+  );
+  const otherSubject = key({deliverable: undefined, stage: 'implementation', verdict: 'uncertain', subject: 'implementation:def'});
+  assert.equal(activeDecision(readLedger(root), otherSubject, ctx()), null);
+});
+
+test('#312: a non-standing entry with neither deliverable nor subject clears nothing', () => {
+  const root = rootDir();
+  appendDecision(root, decision({deliverable: undefined}), {clock: () => NOW});
+  assert.equal(activeDecision(readLedger(root), key({deliverable: undefined}), ctx()), null);
+});
+
+test('#312: a contradicts decision covers an uncertain finding', () => {
+  const root = rootDir();
+  const stored = appendDecision(root, decision({verdict: 'contradicts'}), {clock: () => NOW});
+  assert.equal(activeDecision(readLedger(root), key({verdict: 'uncertain'}), ctx())?.id, stored.id);
+});
+
+test('#312: appending a revoke requires supersedes', () => {
+  assert.throws(
+    () => appendDecision(rootDir(), decision({decision: 'revoke'}), {clock: () => NOW}),
+    /supersedes/,
+  );
+});
+
+test('#312: appending a revoke requires a rationale', () => {
+  assert.throws(
+    () => appendDecision(rootDir(), decision({decision: 'revoke', supersedes: 'adrd-000000000001', rationale: '   '}), {clock: () => NOW}),
+    /rationale/,
+  );
+});
+
+test('#312: a revoke entry supersedes the decision it names', () => {
+  const root = rootDir();
+  const original = appendDecision(root, decision(), {clock: () => NOW});
+  appendDecision(root, decision({decision: 'revoke', supersedes: original.id}), {clock: () => NOW});
+  assert.equal(activeDecision(readLedger(root), key(), ctx()), null);
+});
+
+test('#312: a revoked ticket decision is not carried forward', () => {
+  const root = rootDir();
+  const original = appendDecision(root, decision({stage: 'ticket'}), {clock: () => NOW});
+  appendDecision(root, decision({stage: 'ticket', decision: 'revoke', supersedes: original.id}), {clock: () => NOW});
+  assert.equal(carriedForward(readLedger(root), {adrId: 'ADR-0001', ruleId: 'R1', deliverable: 'D1'}), null);
+});
+
+test('#312: toObservation refuses a revoke entry', () => {
+  const root = rootDir();
+  const original = appendDecision(root, decision(), {clock: () => NOW});
+  const revoke = appendDecision(root, decision({decision: 'revoke', supersedes: original.id}), {clock: () => NOW});
+  assert.throws(() => toObservation(revoke), /revoke/);
 });

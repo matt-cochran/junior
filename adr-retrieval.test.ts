@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { loadAdrs, type Adr } from './adr.ts';
 import type { AdrConfig } from './adr-config.ts';
 import type { GateClassifier } from './worker.ts';
-import { lexicallyRelevant, mustJudge } from './adr-retrieval.ts';
+import { languageFamilyOf, languageMismatch, lexicallyRelevant, mustJudge } from './adr-retrieval.ts';
 import { runAdrGate, type GateSubject } from './adr-gate.ts';
 
 const NOW = new Date('2026-06-01T12:00:00.000Z');
@@ -257,4 +257,45 @@ test('lexicallyRelevant keeps a diff that shares an identifier word with the ADR
 test('lexicallyRelevant drops a diff that shares no significant word with the ADR', () => {
   const record = adr({title: 'Structured logging', decision: 'Use structured logging.', rules: [{id: 'R1', text: 'Log through ILogger.'}]});
   assert.equal(lexicallyRelevant(record, {target: 'src/math.ts', files: ['src/math.ts'], text: '+ export const sum = (a, b) => a + b;'}), false);
+});
+
+// --- #308: language pre-filter -------------------------------------------------
+
+
+const TS_RULE = { id: 'R1', text: 'Each tool hook imports one client builder: ```typescript import { buildApi } from "../apiFactory" ```' };
+
+test('#308: a TypeScript-specific rule does not apply to a C# file', () => {
+  assert.equal(languageMismatch(adr({ rules: [TS_RULE] }), TS_RULE, { target: 'src/Handler.cs', files: ['src/Handler.cs'] }), true);
+});
+
+test('#308: a TypeScript-specific rule still applies to a .tsx file', () => {
+  assert.equal(languageMismatch(adr({ rules: [TS_RULE] }), TS_RULE, { target: 'src/App.tsx', files: ['src/App.tsx'] }), false);
+});
+
+test('#308: a language-neutral rule applies to every file', () => {
+  const rule = { id: 'R1', text: 'The backend never trusts input from the frontend.' };
+  assert.equal(languageMismatch(adr({ rules: [rule] }), rule, { target: 'src/Handler.cs', files: ['src/Handler.cs'] }), false);
+});
+
+test('#308: a rule naming both C# and TypeScript applies to a C# file', () => {
+  const rule = { id: 'R1', text: 'C# server stubs and the TypeScript client are generated from one OpenAPI spec.' };
+  assert.equal(languageMismatch(adr({ rules: [rule] }), rule, { target: 'src/Handler.cs', files: ['src/Handler.cs'] }), false);
+});
+
+test('#308: a file of unknown language is judged (fail closed)', () => {
+  assert.equal(languageMismatch(adr({ rules: [TS_RULE] }), TS_RULE, { target: 'docs/notes.md', files: ['docs/notes.md'] }), false);
+});
+
+test('#308: a .NET signal in the ADR decision keeps C# files in scope of a rule excerpt that shows only TypeScript', () => {
+  const record = adr({ rules: [TS_RULE], decision: 'Api.Autopilot.Tests (C#) use the same per-client builders.' });
+  assert.equal(languageMismatch(record, TS_RULE, { target: 'src/Handler.cs', files: ['src/Handler.cs'] }), false);
+});
+
+test('#308: an applies_to extension glob is a language signal', () => {
+  const rule = { id: 'R1', text: 'Keep handlers small.' };
+  assert.equal(languageMismatch(adr({ appliesTo: ['**/*.cs'], rules: [rule] }), rule, { target: 'web/app.ts', files: ['web/app.ts'] }), true);
+});
+
+test('#308: SQL and config files have no language family', () => {
+  assert.deepEqual(['a.sql', 'b.json', 'c.yaml'].map(languageFamilyOf), [null, null, null]);
 });

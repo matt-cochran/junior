@@ -14,6 +14,7 @@ import { captureBilling, BILLING_DEFAULT_TIMEOUT_MS, type BillingCapture } from 
 import { verifyServedProviders } from './data-policy-run.ts';
 import { estimateCost, type ContinuationProposal } from './worker-receipt.ts';
 import { findUnwiredExports, type UnwiredSymbol } from './wiring-check.ts';
+import { readProjectConfig } from './project-config.ts';
 import { verifyIsolation, DEFAULT_PI_TOOLS } from './pi-isolation.ts';
 import { timedOutToolLine } from './worker-pi.ts';
 import { REVIEW_CONTEXT_FILENAME } from './worker-resume.ts';
@@ -56,10 +57,8 @@ function resolveWorkerError(state:RunState):any {
 function classifyRunScope(t:any, sourceCwd:string, evidence:any):ScopeResult|undefined {
  if (!t.scope) return undefined;
  let projectConfig:any={};
- try {
-  const configPath=join(sourceCwd,'delivery.config.json');
-  if (existsSync(configPath)) projectConfig=JSON.parse(readFileSync(configPath,'utf8'));
- } catch { projectConfig={}; }
+ const project=readProjectConfig(sourceCwd);
+ if (project.errors.length === 0) projectConfig=project.config;
  return classifyScope(evidence.runChangedFiles, t.scope.owned, {
   incidental: t.scope.incidental ?? incidentalGlobsFromConfig(projectConfig),
   repo: basename(sourceCwd),

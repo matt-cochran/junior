@@ -100,3 +100,18 @@ test('An explicit Hop path wins over multiple nested candidates',t=>{
  const root=project(t);nestedHop(root,'alpha');const selected=nestedHop(root,'beta');const resolved=resolveHop(root,{explicit:selected});
  assert.equal(resolved.status==='selected'?resolved.path:null,realpathSync(selected));
 });
+test('discoverHops ignores Hop manifests under the recovery workspace',t=>{
+ const root=project(t);nestedHop(root,'cicd-execution');nestedHop(join(root,'.delivery','recovery','run'),'recovered');
+ assert.deepEqual(discoverHops(root).map(hop=>hop.relativePath),['.delivery/cicd-execution/hop.json']);
+});
+test('resolveHop names the caller command in its ambiguity message',t=>{
+ const root=project(t);nestedHop(root,'beta');nestedHop(root,'alpha');
+ const selected=resolveHop(root,{command:'junior tools call --hop <path> <tool> ...'});
+ assert.match(selected.status==='ambiguous'?selected.message:'',/junior tools call --hop <path> <tool> \.\.\./);
+});
+test('resolveHop reads a tools.hop selection from the personal config overlay',t=>{
+ const root=project(t);nestedHop(root,'alpha');const selected=nestedHop(root,'beta');
+ writeFileSync(join(root,'delivery.local.json'),JSON.stringify({tools:{hop:'.delivery/beta/hop.json'}}));
+ const resolved=resolveHop(root);
+ assert.equal(resolved.status==='selected'?resolved.path:null,realpathSync(selected));
+});

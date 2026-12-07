@@ -25,7 +25,7 @@ import { systemClock, type Clock } from './clock.ts';
 export type AdrDecisionStage = 'design' | 'implementation' | 'ticket';
 export type AdrDecisionVerdict = 'contradicts' | 'uncertain' | 'conforms' | 'not_applicable';
 export type AdrDecisionConfidence = 'high' | 'medium' | 'low';
-export type AdrDecisionKind = 'override' | 'amend' | 'revise';
+export type AdrDecisionKind = 'override' | 'amend' | 'revise' | 'revoke';
 
 /** ADR 0018 R6: one recorded human decision in the ledger. */
 export interface AdrDecision {
@@ -43,6 +43,8 @@ export interface AdrDecision {
   decision: AdrDecisionKind;
   rationale: string;
   deliverable?: string;
+  /** #313/#312: the check subject this decision was recorded for. */
+  subject?: string;
   pr?: string;
   ticket?: string;
   amendmentAdr?: string;
@@ -78,7 +80,10 @@ export type AdrDecisionKey = {
   ruleId: string;
   target: string;
   deliverable?: string;
-  stage?: AdrDecisionStage;
+  stage: AdrDecisionStage;
+  verdict: AdrDecisionVerdict;
+  /** #313: the check subject this key belongs to. */
+  subject?: string;
 };
 
 export type AdrDecisionContext = {
@@ -99,7 +104,7 @@ export type AdrObservation = {
 export const LEDGER_PATH = '.junior/adr-decisions.jsonl';
 
 const STAGES = new Set<AdrDecisionStage>(['design', 'implementation', 'ticket']);
-const DECISIONS = new Set<AdrDecisionKind>(['override', 'amend', 'revise']);
+const DECISIONS = new Set<AdrDecisionKind>(['override', 'amend', 'revise', 'revoke']);
 const VERDICTS = new Set<AdrDecisionVerdict>([
   'contradicts',
   'uncertain',
@@ -206,11 +211,20 @@ function validate(input: AdrDecisionInput): Omit<AdrDecision, 'id' | 'at'> {
     throw new Error(`an ADR-level decision (ruleId ${ANY_RULE}) needs target ${ANY_TARGET}`);
   }
   const deliverable = optionalString(input.deliverable, 'deliverable');
+  const subject = optionalString(input.subject, 'subject');
   const pr = optionalString(input.pr, 'pr');
   const ticket = optionalString(input.ticket, 'ticket');
   const amendmentAdr = optionalString(input.amendmentAdr, 'amendmentAdr');
   const supersedes = optionalString(input.supersedes, 'supersedes');
   const adrHash = optionalString(input.adrHash, 'adrHash');
+  if (input.decision === 'revoke') {
+    if (supersedes === undefined) {
+      throw new Error('a revoke needs supersedes naming the decision it revokes');
+    }
+    if (rationale.trim().length === 0) {
+      throw new Error('a revoke needs a non-empty rationale');
+    }
+  }
 
   return {
     schemaVersion: 1,
@@ -225,6 +239,7 @@ function validate(input: AdrDecisionInput): Omit<AdrDecision, 'id' | 'at'> {
     decision: input.decision,
     rationale,
     ...(deliverable !== undefined ? {deliverable} : {}),
+    ...(subject !== undefined ? {subject} : {}),
     ...(pr !== undefined ? {pr} : {}),
     ...(ticket !== undefined ? {ticket} : {}),
     ...(amendmentAdr !== undefined ? {amendmentAdr} : {}),
@@ -313,6 +328,28 @@ function matchesKey(entry: AdrDecision, key: AdrDecisionKey): boolean {
   );
 }
 
+/** #312: a revoke records an invalidation, never a usable decision. */
+export function isRevoke(entry: AdrDecision): boolean {
+  return entry.decision === 'revoke';
+}
+
+/** #312: a contradicts decision also covers a later uncertain verdict. */
+function verdictCovers(entry: AdrDecisionVerdict, key: AdrDecisionVerdict): boolean {
+  if (entry === 'contradicts') return key === 'contradicts' || key === 'uncertain';
+  return entry === key;
+}
+
+function matchesVerdict(entry: AdrDecision, key: AdrDecisionKey): boolean {
+  return verdictCovers(entry.verdict, key.verdict);
+}
+
+/** #312: a non-standing entry is scoped by deliverable, else by subject. */
+function matchesScope(entry: AdrDecision, key: AdrDecisionKey): boolean {
+  if (entry.deliverable !== undefined) return entry.deliverable === key.deliverable;
+  if (entry.subject !== undefined) return entry.subject === key.subject;
+  return false;
+}
+
 function hasLapsed(entry: AdrDecision, ctx: AdrDecisionContext): boolean {
   if (!entry.standing) return false;
   if (entry.expires === UNTIL_ADR_CHANGE) return entry.adrHash !== ctx.adrHash;
@@ -324,8 +361,10 @@ function hasLapsed(entry: AdrDecision, ctx: AdrDecisionContext): boolean {
 
 /**
  * ADR 0018 R6/R7: the latest non-superseded entry for the key that still
- * applies. Non-standing entries cover one deliverable; standing entries apply
- * across deliverables until their expiry date or ADR content hash lapses them.
+ * applies. A non-standing entry must match the key's stage, its verdict
+ * coverage and its scope (deliverable, else subject). Standing entries apply
+ * across deliverables and stages until their expiry or ADR hash lapses them.
+ * Revoke entries are invalidations and are never returned.
  */
 export function activeDecision(
   entries: readonly AdrDecision[],
@@ -334,11 +373,11 @@ export function activeDecision(
 ): AdrDecision | null {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
-    if (!entry || !matchesKey(entry, key)) continue;
+    if (!entry || isRevoke(entry) || !matchesKey(entry, key) || !matchesVerdict(entry, key)) continue;
     if (isSuperseded(entries, index)) continue;
     if (entry.standing) {
       if (!hasLapsed(entry, ctx)) return entry;
-    } else if (entry.deliverable === key.deliverable) {
+    } else if (entry.stage === key.stage && matchesScope(entry, key)) {
       return entry;
     }
   }
@@ -356,7 +395,8 @@ export function lapsedStanding(
 ): AdrDecision | null {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
-    if (!entry || !entry.standing || !matchesKey(entry, key)) continue;
+    if (!entry || isRevoke(entry) || !entry.standing || !matchesKey(entry, key)) continue;
+    if (!matchesVerdict(entry, key)) continue;
     if (isSuperseded(entries, index)) continue;
     if (hasLapsed(entry, ctx)) return entry;
   }
@@ -373,9 +413,10 @@ export function carriedForward(
 ): AdrDecision | null {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
-    if (!entry || entry.stage !== 'ticket') continue;
+    if (!entry || isRevoke(entry) || entry.stage !== 'ticket') continue;
     if (entry.adrId !== key.adrId || !matchesRule(entry, key.ruleId)) continue;
     if (entry.deliverable !== key.deliverable) continue;
+    if (isSuperseded(entries, index)) continue;
     return entry;
   }
   return null;
@@ -388,6 +429,7 @@ export function adrContentHash(markdown: string): string {
 
 /** A pure mapping for a later crossmatrix caller; no mirroring happens here. */
 export function toObservation(entry: AdrDecision): AdrObservation {
+  if (isRevoke(entry)) throw new Error('toObservation cannot map a revoke entry');
   return {
     relation: 'adr-conformance',
     from: `adr:${entry.adrId}/${entry.ruleId}`,

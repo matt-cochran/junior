@@ -17,6 +17,7 @@ import { existsSync as nodeExistsSync, readFileSync as nodeReadFileSync, realpat
 import { join } from 'node:path';
 import { classifyModel, type ModelVerdict } from './model-policy.ts';
 import { readRepoModelApprovals } from './repo-scope.ts';
+import { PROJECT_CONFIG_FILE, readProjectConfig } from './project-config.ts';
 
 export type RoutingMode = 'off'|'shadow'|'auto';
 
@@ -220,19 +221,33 @@ function applyOverride(candidates:RosterProfile[], entry:Record<string,unknown>,
 }
 
 /**
+ * The project configuration document for the roster. Production reads go
+ * through the layered seam (`delivery.local.json` over `delivery.config.json`);
+ * an injected fs keeps the unit seam used by these tests. A missing, malformed
+ * or non-object document contributes nothing, as before.
+ */
+function readModelDocument(cwd:string, path:string, fs:RosterFs):Record<string,unknown>|null {
+  if (fs !== DEFAULT_FS) {
+    try {
+      if (!fs.existsSync(path)) return null;
+      const parsed:unknown=JSON.parse(fs.readFileSync(path,'utf8'));
+      return isObject(parsed) ? parsed : null;
+    } catch { return null; }
+  }
+  const project=readProjectConfig(cwd);
+  if (project.errors.length > 0) return null;
+  if (!project.present.project && !project.present.local) return null;
+  return project.config;
+}
+
+/**
  * Load the project's model configuration from `<cwd>/delivery.config.json`,
  * falling back to the built-in roster when the file is missing or malformed.
  */
 export function loadModelConfig(cwd:string, fs:RosterFs = DEFAULT_FS):ModelConfig {
   const repo = readRepoModelApprovals(cwd, fs);
-  const path=join(cwd,'delivery.config.json');
-  let raw:Record<string,unknown>|null=null;
-  try {
-    if (fs.existsSync(path)) {
-      const parsed:unknown=JSON.parse(fs.readFileSync(path,'utf8'));
-      if (isObject(parsed)) raw=parsed;
-    }
-  } catch { raw=null; }
+  const path=join(cwd,PROJECT_CONFIG_FILE);
+  const raw=readModelDocument(cwd, path, fs);
 
   const source:ModelConfig['source'] = raw ? 'project' : 'builtin';
   const configPath = raw ? path : null;

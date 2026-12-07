@@ -1,0 +1,74 @@
+{
+ "id": "L-GATE",
+ "deliverable": "Implement .cpm-planner/plans/junior-0.23.0/contract.md lines 52-84 (L-GATE) completely and to production grade: adr-gate.ts: non-accepted ADRs reported in skippedReasons with their status, with an advisory note when their applies_to matches (#313); rationale and evidence lines on every finding (#310.2); NO_DISCRIMINATION and the uncertain ratio computed over applicable cells only, uncertain listed only in the 0.4-0.6 band or rolled up per (ADR, file) (#310.5); the pre-filter honours applies_to.symbols (#310.4); gate.skipped no longer lists ADRs that produced findings (#310.6). runAdrGate split into an orchestrator under 100 lines and cellFinding under 7 parameters, closing their StructureOS failures",
+ "cwd": "/home/mc/working/junior",
+ "workflow": "test_first",
+ "acceptance": [
+  "A proposed ADR is listed in skippedReasons with reason 'status: proposed' and checked stays 0 without it",
+  "A proposed ADR whose applies_to matches a subject adds a 'may govern this change; not enforced' note",
+  "Every scored finding has evidence {startLine,endLine}, a location and a template rationale naming the rule id",
+  "NO_DISCRIMINATION and the uncertain ratio are computed over conforms+contradicts+uncertain cells only",
+  "An ADR with appliesToSymbols is not judged against a file none of whose changed units matches a symbol glob",
+  "gate.skipped does not list an ADR that produced findings",
+  "runAdrGate is under 100 lines and cellFinding takes at most 7 parameters",
+  "Findings carry subject and the decision lookup key includes stage, verdict and subject"
+ ],
+ "constraints": [
+  "Only modify adr-gate.ts, adr-gate.test.ts",
+  "Work only inside the current working directory; no commits or pushes; no nested workers",
+  "Do not edit registration files you do not own (package.json, package-lock.json, scripts/build.mjs, junior.ts, CHANGELOG.md, README.md, docs/**); if your change needs registering there, say so in your final message instead",
+  "The specification is .cpm-planner/plans/junior-0.23.0/contract.md lines 52-84; section 0 (lines 6-19) applies to every lane; the project-config.ts seam is already landed and must be used, not re-created",
+  "Production-grade: no TODOs, stubs or placeholders; keep existing behaviour for anything the spec does not change",
+  "Every new or changed test is an atomic scenario with a declarative name and exactly one behavioural assertion against a public outcome",
+  "Any time logic reads the injected clock (clock.ts); never Date.now(), new Date() or global timers in production code",
+  "No function you write or touch may exceed 100 lines, 7 parameters or nesting depth 6",
+  "Do not run the full npm test suite; run only this contract's checks and any single test file you add",
+  "No new dependencies; no network calls in tests"
+ ],
+ "checks": [
+  {
+   "command": "node",
+   "args": [
+    "--env-file=test.env",
+    "--test",
+    "adr-gate.test.ts"
+   ]
+  }
+ ],
+ "scope": {
+  "owned": [
+   "adr-gate.ts",
+   "adr-gate.test.ts"
+  ]
+ },
+ "isolation": "worktree",
+ "jev": {
+  "mode": "shadow"
+ },
+ "modelProfile": "general",
+ "execution": {
+  "deadlineMs": 5400000
+ },
+ "context": [
+  {
+   "path": ".cpm-planner/plans/junior-0.23.0/contract.md",
+   "start": 1,
+   "end": 19
+  },
+  {
+   "path": ".cpm-planner/plans/junior-0.23.0/contract.md",
+   "start": 52,
+   "end": 84
+  },
+  {
+   "path": "adr-gate.ts",
+   "start": 430,
+   "end": 490
+  },
+  {
+   "path": "adr-gate.ts",
+   "start": 780,
+   "end": 950
+  }
+ ]
+}

@@ -7,9 +7,8 @@
 // fail soft.
 
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { systemClock, type Clock } from './clock.ts';
+import { readProjectConfig } from './project-config.ts';
 
 export type OpenPr = {
   repo: string;
@@ -87,15 +86,10 @@ function defaultRunGh(args: string[], opts: { cwd: string; timeoutMs: number; cl
   });
 }
 
-function configuredRepos(cwd: string, readFile: (p: string) => string): string[] {
-  try {
-    const config = JSON.parse(readFile(join(cwd, 'delivery.config.json')));
-    const repos = config?.compact?.repos;
-    if (!Array.isArray(repos)) return [];
-    return repos.filter((repo: unknown): repo is string => typeof repo === 'string' && repo.length > 0);
-  } catch {
-    return [];
-  }
+function configuredRepos(cwd: string): string[] {
+  const repos = (readProjectConfig(cwd).config.compact as any)?.repos;
+  if (!Array.isArray(repos)) return [];
+  return repos.filter((repo: unknown): repo is string => typeof repo === 'string' && repo.length > 0);
 }
 
 function parsePrs(repo: string, stdout: string): OpenPr[] {
@@ -145,16 +139,14 @@ async function queryRepo(
 export async function openPullRequests(deps: {
   cwd: string;
   runGh?: RunGh;
-  readFile?: (p: string) => string;
   timeoutMs?: number;
   /** Time source for the gh deadline (default: the system clock). */
   clock?: Clock;
 }): Promise<PrSection> {
   try {
     const runGh = deps.runGh ?? defaultRunGh;
-    const readFile = deps.readFile ?? ((p: string) => readFileSync(p, 'utf8'));
     const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const repos = ['.', ...configuredRepos(deps.cwd, readFile)];
+    const repos = ['.', ...configuredRepos(deps.cwd)];
     const results = await Promise.all(
       repos.map((repo) => queryRepo(repo, runGh, deps.cwd, timeoutMs, deps.clock)),
     );
