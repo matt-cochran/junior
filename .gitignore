@@ -7,3 +7,6 @@ dist/
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
+
+# Personal Junior config overlay (#311); never commit it.
+/delivery.local.json
