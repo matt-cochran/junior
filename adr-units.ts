@@ -25,6 +25,7 @@
 // ---------------------------------------------------------------------------
 
 import type { GateSubject } from './adr-gate.ts';
+import { cutLabel } from './adr.ts';
 
 export type UnitLevel = 'change' | 'file' | 'symbol' | 'hunk' | 'fragment';
 
@@ -184,14 +185,37 @@ function codeOnly(lines: readonly string[]): string[] {
 }
 
 function symbolName(header: string): string {
-  const typed = /\b(?:class|interface|struct|record|enum|namespace|module|trait|impl|object|fn|func|function|def)\s+([A-Za-z_$][\w$.]*)/.exec(header);
+  const typed = /\b(?:class|interface|struct|record(?:\s+(?:class|struct))?|enum|namespace|module|trait|impl|object|fn|func|function|def)\s+([A-Za-z_$][\w$.]*)/.exec(header);
   if (typed) return typed[1]!;
   const call = /([A-Za-z_$][\w$]*)\s*(?:<[^()]*>)?\s*\([^()]*(?:\([^()]*\)[^()]*)*\)?\s*(?::[^{=]*)?(?:=>)?\s*$/.exec(header);
   if (call) return call[1]!;
   const assigned = /([A-Za-z_$][\w$]*)\s*(?::[^=]*)?=\s*[^=]*$/.exec(header);
   if (assigned) return assigned[1]!;
   const last = /([A-Za-z_$][\w$]*)\s*$/.exec(header);
-  return last ? last[1]! : header.trim().slice(0, 60);
+  return last ? last[1]! : cutLabel(header.trim(), 60);
+}
+
+const CSHARP_MODIFIERS = '(?:public|private|protected|internal|static|abstract|virtual|override|sealed|async|readonly|unsafe|extern|partial|new|const|volatile)';
+const CSHARP_EXPRESSION_HEADER = new RegExp(
+  `^(?:\\[[^\\]]*\\]\\s*)*(?:${CSHARP_MODIFIERS}\\s+)*(?:[A-Za-z_][\\w.<>\\[\\],?]*\\s+)+[A-Za-z_]\\w*(?:\\s*<[^>]*>)?\\s*(?:\\([^;]*\\))?$`,
+);
+
+/** The declaration before a C# expression-body arrow, or null for a lambda or assignment. */
+function csharpExpressionHeader(line: string): string | null {
+  const arrow = line.indexOf('=>');
+  if (arrow === -1) return null;
+  const header = line.slice(0, arrow).trim();
+  if (header === '' || /[=;]$/.test(header)) return null;
+  if (/^(?:return|throw|yield|await|new|var|let|const)\b/.test(header)) return null;
+  return CSHARP_EXPRESSION_HEADER.test(header) ? header : null;
+}
+
+function expressionEnd(code: readonly string[], start: number, arrow: number): number {
+  for (let index = start; index < code.length; index += 1) {
+    const from = index === start ? arrow + 2 : 0;
+    if (code[index]!.slice(from).includes(';')) return index;
+  }
+  return start;
 }
 
 /** A block header is a symbol unless it is control flow or a bare expression (call argument, literal). */
@@ -218,6 +242,15 @@ function braceSymbols(source: string): SymbolSpan[] {
   };
   for (let index = 0; index < code.length; index += 1) {
     const line = code[index]!;
+    const expression = csharpExpressionHeader(line);
+    if (expression !== null && !line.slice(line.indexOf('=>')).includes('{') && stack.length < 64) {
+      let start = index;
+      while (start > 0 && /^\s*\[/.test(code[start - 1]!)) start -= 1;
+      const symbol: SymbolSpan = { name: symbolName(expression), start: start + 1, end: expressionEnd(code, index, line.indexOf('=>')) + 1, children: [] };
+      const parent = parentOf();
+      (parent ? parent.children : roots).push(symbol);
+      continue;
+    }
     for (let at = 0; at < line.length; at += 1) {
       const char = line[at];
       if (char === '{') {
@@ -301,7 +334,7 @@ function headingSymbols(source: string): SymbolSpan[] {
     if (!match) return;
     const level = match[1]!.length;
     while (open.length > 0 && open[open.length - 1]!.level >= level) open.pop()!.symbol.end = index;
-    const symbol: SymbolSpan = { name: match[2]!.trim().slice(0, 80), start: index + 1, end: lines.length, children: [] };
+    const symbol: SymbolSpan = { name: cutLabel(match[2]!.trim(), 80), start: index + 1, end: lines.length, children: [] };
     (open.length > 0 ? open[open.length - 1]!.symbol.children : roots).push(symbol);
     open.push({ level, symbol });
   });

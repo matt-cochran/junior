@@ -150,12 +150,23 @@ export interface Adr {
   date: string;
   supersedes: string[];
   appliesTo: string[];
+  appliesToSymbols: string[];
   rules: AdrRule[];
   context: string;
   decision: string;
   consequences: string;
   /** Source path when the record was loaded from disk; '' otherwise. */
   path: string;
+}
+
+/** Cut a label at a word boundary, marking the cut with an ellipsis. */
+export function cutLabel(text: string, maximum = 120): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (flat.length <= maximum) return flat;
+  const window = flat.slice(0, Math.max(1, maximum - 1));
+  const boundary = Math.max(window.lastIndexOf(' '), window.lastIndexOf('\t'));
+  if (boundary <= 0) return flat;
+  return `${window.slice(0, boundary).replace(/[\s,;:.\-]+$/, '')}…`;
 }
 
 export type AdrFindingSeverity = 'error' | 'warning';
@@ -246,6 +257,92 @@ function parseInlineList(raw: string): string[] {
     .filter((entry) => entry.length > 0);
 }
 
+interface AppliesFields {
+  paths: string[];
+  symbols: string[];
+}
+
+function strictAppliesScalar(raw: string, key: string): string {
+  const value = raw.trim();
+  if (!/^["']/.test(value) && /^(?:true|false|null|~|-?\d+(?:\.\d+)?|\[|\{)/i.test(value)) {
+    throw new Error(`${key} entries must be strings, not ${value}`);
+  }
+  return parseScalar(value);
+}
+
+function parseStrictInlineList(raw: string, key: string): string[] {
+  const inner = raw.trim().replace(/^\[/, '').replace(/\]$/, '').trim();
+  if (!inner) return [];
+  return inner
+    .split(',')
+    .map((entry) => strictAppliesScalar(entry, key))
+    .filter((entry) => entry.length > 0);
+}
+
+/** Split a YAML flow mapping on its top-level commas. */
+function splitFlowEntries(raw: string): string[] {
+  const inner = raw.trim().replace(/^\{/, '').replace(/\}$/, '');
+  const parts: string[] = [];
+  let current = '';
+  let depth = 0;
+  let quote: string | null = null;
+  for (const char of inner) {
+    if (quote !== null) {
+      current += char;
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") quote = char;
+    else if (char === '[' || char === '{') depth += 1;
+    else if (char === ']' || char === '}') depth -= 1;
+    if (char === ',' && depth === 0) {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  if (current.trim()) parts.push(current);
+  return parts;
+}
+
+function parseAppliesInlineMap(raw: string): AppliesFields {
+  const fields: AppliesFields = { paths: [], symbols: [] };
+  for (const part of splitFlowEntries(raw)) {
+    const colon = part.indexOf(':');
+    if (colon === -1) continue;
+    const key = part.slice(0, colon).trim();
+    if (key !== 'paths' && key !== 'symbols') continue;
+    const value = part.slice(colon + 1).trim();
+    const entries = value.startsWith('[')
+      ? parseStrictInlineList(value, `applies_to.${key}`)
+      : value ? [strictAppliesScalar(value, `applies_to.${key}`)] : [];
+    fields[key].push(...entries);
+  }
+  return fields;
+}
+
+function appliesEntries(value: unknown, key: string): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error(`${key} must be a list`);
+  return value.map((entry) => {
+    if (typeof entry !== 'string') throw new Error(`${key} entries must be strings`);
+    return entry.trim();
+  }).filter((entry) => entry.length > 0);
+}
+
+function appliesFieldsOf(data: Record<string, unknown>): AppliesFields {
+  const raw = data.applies_to;
+  if (raw === undefined) return { paths: [], symbols: [] };
+  if (Array.isArray(raw)) return { paths: appliesEntries(raw, 'applies_to'), symbols: [] };
+  if (typeof raw !== 'object' || raw === null) throw new Error('applies_to must be a list or a paths/symbols mapping');
+  const mapping = raw as Record<string, unknown>;
+  return {
+    paths: appliesEntries(mapping.paths, 'applies_to.paths'),
+    symbols: appliesEntries(mapping.symbols, 'applies_to.symbols'),
+  };
+}
+
 interface FrontMatter {
   data: Record<string, unknown>;
   body: string;
@@ -258,6 +355,8 @@ function parseFrontMatter(markdown: string): FrontMatter {
   let listKey: string | null = null;
   let inRules = false;
   let currentRule: Record<string, unknown> | null = null;
+  let applies: AppliesFields | null = null;
+  let appliesChild: 'paths' | 'symbols' | null = null;
 
   for (const rawLine of match[1].split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -272,15 +371,21 @@ function parseFrontMatter(markdown: string): FrontMatter {
       listKey = null;
       inRules = false;
       currentRule = null;
+      applies = null;
+      appliesChild = null;
 
       if (key === 'rules') {
-        if (value && value !== '[]') {
-          data.rules = [];
-        } else {
-          data.rules = [];
-          inRules = value !== '[]';
+        data.rules = [];
+        inRules = value !== '[]';
+      } else if (key === 'applies_to') {
+        if (value.startsWith('{')) data.applies_to = parseAppliesInlineMap(value);
+        else if (value.startsWith('[')) data.applies_to = parseStrictInlineList(value, 'applies_to');
+        else if (value) data.applies_to = [strictAppliesScalar(value, 'applies_to')];
+        else {
+          applies = { paths: [], symbols: [] };
+          data.applies_to = applies;
         }
-      } else if (key === 'supersedes' || key === 'applies_to') {
+      } else if (key === 'supersedes') {
         if (value.startsWith('[')) data[key] = parseInlineList(value);
         else if (value) data[key] = [parseScalar(value)];
         else {
@@ -289,6 +394,23 @@ function parseFrontMatter(markdown: string): FrontMatter {
         }
       } else {
         data[key] = parseScalar(value);
+      }
+      continue;
+    }
+
+    if (applies) {
+      const child = /^(paths|symbols)\s*:\s*(.*)$/.exec(line);
+      if (child) {
+        appliesChild = child[1] as 'paths' | 'symbols';
+        const value = child[2].trim();
+        const key = `applies_to.${appliesChild}`;
+        if (value.startsWith('[')) applies[appliesChild].push(...parseStrictInlineList(value, key));
+        else if (value) applies[appliesChild].push(strictAppliesScalar(value, key));
+        continue;
+      }
+      if (line.startsWith('-')) {
+        if (appliesChild === null) appliesChild = 'paths';
+        applies[appliesChild].push(strictAppliesScalar(line.replace(/^-\s*/, ''), `applies_to.${appliesChild}`));
       }
       continue;
     }
@@ -341,6 +463,7 @@ export function parseAdr(markdown: string, path = ''): Adr {
           text: String(rule.text ?? '').trim(),
         }))
       : [];
+    const applies = appliesFieldsOf(data);
     return {
       id,
       number: idMatch ? Number(idMatch[1]) : Number.NaN,
@@ -348,7 +471,8 @@ export function parseAdr(markdown: string, path = ''): Adr {
       status: String(data.status ?? 'proposed').trim() as AdrStatus,
       date: String(data.date ?? '').trim(),
       supersedes: stringList(data.supersedes),
-      appliesTo: stringList(data.applies_to),
+      appliesTo: applies.paths,
+      appliesToSymbols: applies.symbols,
       rules,
       context: bodySection(body, 'Context'),
       decision: bodySection(body, 'Decision'),
@@ -518,8 +642,8 @@ export function adrDimension(adrs: Adr[]): MatrixDimension {
     for (const rule of adr.rules) {
       members.push({
         id: `adr:${adr.id}/${rule.id}`,
-        label: rule.text.slice(0, 120) || rule.id,
-        attributes: { adr: adr.id, rule: rule.id, status: adr.status, appliesTo: adr.appliesTo },
+        label: cutLabel(rule.text, 120) || rule.id,
+        attributes: { adr: adr.id, rule: rule.id, status: adr.status, appliesTo: adr.appliesTo, appliesToSymbols: adr.appliesToSymbols },
       });
     }
   }

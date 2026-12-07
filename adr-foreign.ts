@@ -32,7 +32,7 @@ import { runSync } from './spawn-sync.ts';
 const FRONT_MATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 const JUNIOR_ID_PATTERN = /^\s*id\s*:\s*["']?ADR-\d+[a-z]?["']?\s*$/m;
 const PROPOSAL_DIR = '.delivery/adr-proposals';
-const MAX_RULE_CHARS = 600;
+const MAX_DECISION_RULE_CHARS = 4_000;
 const STATUSES = new Set<AdrStatus>(['proposed', 'accepted', 'superseded', 'deprecated']);
 
 /** A prepared front-matter change; `path` is relative to the project root. */
@@ -158,8 +158,111 @@ function readDate(body: string, block: string | null): string {
   return '';
 }
 
-function collapse(text: string, maximum = MAX_RULE_CHARS): string {
-  return text.replace(/\s+/g, ' ').trim().slice(0, maximum);
+function collapse(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+const STRUCTURAL_LINE = /^(?:\||(?:[-*+]|\d+[.)])\s+|#{1,6}\s)/;
+
+/**
+ * #310.1: the whole Decision section as one rule text. Prose lines are joined
+ * with spaces; table rows, bullets and headings keep their own lines so a
+ * table keeps its header and every row, and nothing is cut mid-sentence.
+ */
+function decisionText(decision: string): string {
+  const out: string[] = [];
+  for (const raw of decision.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) {
+      out.push('');
+      continue;
+    }
+    const structural = STRUCTURAL_LINE.test(line);
+    const previous = out.length > 0 ? out[out.length - 1]! : '';
+    const joinsPrevious = !structural && previous !== '' && !previous.startsWith('|') && !/^#{1,6}\s/.test(previous);
+    if (joinsPrevious) out[out.length - 1] = `${previous} ${collapse(line)}`;
+    else out.push(structural ? line : collapse(line));
+  }
+  return out.filter((line) => line !== '').join('\n');
+}
+
+/** Keep the Decision whole up to 4,000 characters, cutting only after a sentence or a line. */
+function capDecisionRule(text: string): string {
+  if (text.length <= MAX_DECISION_RULE_CHARS) return text;
+  const head = text.slice(0, MAX_DECISION_RULE_CHARS);
+  let boundary = 0;
+  for (const match of head.matchAll(/[.!?](?=\s|$)/g)) boundary = Math.max(boundary, (match.index ?? 0) + 1);
+  boundary = Math.max(boundary, head.lastIndexOf('\n'));
+  return boundary > 0 ? text.slice(0, boundary).trim() : text;
+}
+
+/** The Decision section is the single rule `D` (one cell per file, as before #310). */
+function decisionRules(decision: string): AdrRule[] {
+  const text = decisionText(decision);
+  return text ? [{ id: 'D', text: capDecisionRule(text) }] : [];
+}
+
+function appliesEntry(value: string): string {
+  let entry = value.replace(/`/g, '').trim();
+  if (entry.startsWith('**') && entry.endsWith('**') && entry.length > 4) entry = entry.slice(2, -2).trim();
+  return entry.replace(/^["']+|["']+$/g, '').replace(/\.+$/, '').trim();
+}
+
+function appliesList(text: string): string[] {
+  return text
+    .replace(/^[\s\[{(]+/, '')
+    .replace(/[\s\]})]+$/, '')
+    .split(/[,;]/)
+    .flatMap((part) => part.trim().split(/\s+/))
+    .map(appliesEntry)
+    .filter((entry) => /[A-Za-z0-9_*?]/.test(entry));
+}
+
+function appliesLine(raw: string): { paths: string[]; symbols: string[] } {
+  const clean = raw.replace(/`/g, '').trim();
+  const symbolsAt = /symbols\s*:/i.exec(clean);
+  if (!symbolsAt) return { paths: appliesList(clean.replace(/^[\s{]*paths?\s*:\s*/i, '')), symbols: [] };
+  const pathPart = clean.slice(0, symbolsAt.index).replace(/^[\s{]*paths?\s*:\s*/i, '');
+  const symbolPart = clean.slice(symbolsAt.index + symbolsAt[0].length);
+  return { paths: appliesList(pathPart), symbols: appliesList(symbolPart) };
+}
+
+function appliesFromBlock(block: string | null): { paths: string[]; symbols: string[] } {
+  if (block === null) return { paths: [], symbols: [] };
+  const lines = block.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^\s*applies_to\s*:/i.test(line));
+  if (start === -1) return { paths: [], symbols: [] };
+  const first = lines[start]!.replace(/^\s*applies_to\s*:\s*/i, '').trim();
+  if (first !== '') return appliesLine(first);
+  const result = { paths: [] as string[], symbols: [] as string[] };
+  let field: 'paths' | 'symbols' | null = null;
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim() === '') continue;
+    const item = /^\s*-\s*(.*)$/.exec(line);
+    if (item) {
+      if (field) result[field].push(...appliesList(item[1]!));
+      else result.paths.push(...appliesList(item[1]!));
+      continue;
+    }
+    if (!/^\s+/.test(line)) break;
+    const child = /^\s*(paths|symbols)\s*:\s*(.*)$/i.exec(line);
+    if (child) {
+      field = child[1]!.toLowerCase() as 'paths' | 'symbols';
+      const value = child[2]!.trim();
+      if (value) result[field].push(...appliesList(value));
+    }
+  }
+  return result;
+}
+
+const APPLIES_TO_LINE = /^\s*(?:[-*]\s*)?(?:\*\*)?Applies to(?:\*\*)?\s*:\s*(.+?)\s*$/im;
+
+function foreignApplies(markdown: string, block: string | null, body: string): { paths: string[]; symbols: string[] } {
+  const bodyLine = APPLIES_TO_LINE.exec(body);
+  if (bodyLine) return appliesLine(bodyLine[1]!);
+  const blockLine = block === null ? null : APPLIES_TO_LINE.exec(block);
+  if (blockLine) return appliesLine(blockLine[1]!);
+  return appliesFromBlock(block);
 }
 
 function foreignId(path: string, config?: {filePattern?: string}): { id: string; number: number } {
@@ -174,7 +277,8 @@ function foreignId(path: string, config?: {filePattern?: string}): { id: string;
 
 /**
  * Parse a MADR or Nygard record as an `Adr` (ADR 0018 R9). A non-empty
- * Decision section becomes the single rule `D`, capped at 600 characters.
+ * Decision section becomes one rule per sentence, bullet or table row; a
+ * single rule keeps the whole section up to 4,000 characters.
  */
 export function parseForeignAdr(markdown: string, path = '', config?: {filePattern?: string}): Adr {
   const { id, number } = foreignId(path, config);
@@ -182,7 +286,7 @@ export function parseForeignAdr(markdown: string, path = '', config?: {filePatte
   const body = front === null ? markdown : front.body;
   const title = stripTitleNumber(firstHeading(body));
   const decision = section(body, ['Decision', 'Decision Outcome']);
-  const ruleText = collapse(decision);
+  const applies = foreignApplies(markdown, front?.block ?? null, body);
   return {
     id,
     number,
@@ -190,8 +294,9 @@ export function parseForeignAdr(markdown: string, path = '', config?: {filePatte
     status: readStatus(markdown, body, front?.block ?? null),
     date: readDate(body, front?.block ?? null),
     supersedes: [],
-    appliesTo: [],
-    rules: ruleText ? [{ id: 'D', text: ruleText }] : [],
+    appliesTo: applies.paths,
+    appliesToSymbols: applies.symbols,
+    rules: decisionRules(decision),
     context: section(body, ['Context', 'Context and Problem Statement']),
     decision,
     consequences: section(body, ['Consequences']),

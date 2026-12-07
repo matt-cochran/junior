@@ -236,19 +236,52 @@ test('parseForeignAdr turns a non-empty decision into one D rule', () => {
   ]);
 });
 
-test('parseForeignAdr collapses the D rule to one line', () => {
+test('parseForeignAdr keeps a multi-line Decision as one D rule', () => {
   const markdown = '# 3. A decision\n\n## Decision\n\nFirst line.\nSecond line.\n';
-  assert.equal(parseForeignAdr(markdown, 'docs/adr/0003-a-decision.md').rules[0].text, 'First line. Second line.');
+  assert.deepEqual(parseForeignAdr(markdown, 'docs/adr/0003-a-decision.md').rules, [{ id: 'D', text: 'First line. Second line.' }]);
 });
 
-test('parseForeignAdr caps the D rule at 600 characters', () => {
+test('parseForeignAdr keeps a Decision rule longer than 600 characters whole', () => {
   const markdown = `# 3. A decision\n\n## Decision\n\n${'x'.repeat(700)}\n`;
-  assert.equal(parseForeignAdr(markdown, 'docs/adr/0003-a-decision.md').rules[0].text.length, 600);
+  assert.equal(parseForeignAdr(markdown, 'docs/adr/0003-a-decision.md').rules[0].text.length, 700);
 });
 
 test('parseForeignAdr returns no rules when the decision is empty', () => {
   const markdown = '# 3. A decision\n\n## Context\n\nOnly context.\n';
   assert.deepEqual(parseForeignAdr(markdown, 'docs/adr/0003-a-decision.md').rules, []);
+});
+
+test('parseForeignAdr keeps a Decision table with its header and every row in the D rule', () => {
+  const markdown = [
+    '# 3. A table decision',
+    '',
+    '## Decision',
+    '',
+    '| Rule | Choice |',
+    '| --- | --- |',
+    '| R1 | Use one queue. |',
+    '| R2 | Retry once. |',
+    '',
+  ].join('\n');
+  assert.deepEqual(parseForeignAdr(markdown, 'docs/adr/0003-a-table.md').rules.map((rule) => rule.text), [
+    '| Rule | Choice |\n| --- | --- |\n| R1 | Use one queue. |\n| R2 | Retry once. |',
+  ]);
+});
+
+test('parseForeignAdr keeps a single Decision sentence up to 4000 characters whole', () => {
+  const sentence = `${Array.from({ length: 450 }, (_, index) => `word${index}`).join(' ')}.`;
+  const markdown = `# 3. A long decision\n\n## Decision\n\n${sentence}\n`;
+  assert.equal(parseForeignAdr(markdown, 'docs/adr/0003-a-long-decision.md').rules[0].text, sentence);
+});
+
+test('parseForeignAdr reads paths from a MADR Applies to line', () => {
+  const markdown = '# 3. A scoped decision\n\nApplies to: paths: src/**, docs/**; symbols: UserService, Order*.\n\n## Decision\n\nChoose it.\n';
+  assert.deepEqual(parseForeignAdr(markdown, 'docs/adr/0003-a-scoped.md').appliesTo, ['src/**', 'docs/**']);
+});
+
+test('parseForeignAdr reads symbols from a MADR Applies to line', () => {
+  const markdown = '# 3. A scoped decision\n\nApplies to: paths: src/**, docs/**; symbols: UserService, Order*.\n\n## Decision\n\nChoose it.\n';
+  assert.deepEqual(parseForeignAdr(markdown, 'docs/adr/0003-a-scoped.md').appliesToSymbols, ['UserService', 'Order*']);
 });
 
 // --- loading ---------------------------------------------------------------

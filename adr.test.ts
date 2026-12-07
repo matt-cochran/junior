@@ -142,6 +142,20 @@ test('parseAdr reads the rules from the MADR front matter', () => {
   assert.deepEqual(parseAdr(madr()).rules, [{ id: 'R1', text: 'Store state exactly once.' }]);
 });
 
+test('parseAdr treats a list applies_to as paths with no symbols', () => {
+  assert.deepEqual(parseAdr(madr({ applies_to: "['src/**']" })).appliesToSymbols, []);
+});
+
+test('parseAdr reads symbols from a mapping applies_to', () => {
+  const markdown = madr({ applies_to: '\n  paths: [src/**]\n  symbols: [UserService, Order*]' });
+  assert.deepEqual(parseAdr(markdown).appliesToSymbols, ['UserService', 'Order*']);
+});
+
+test('parseAdr refuses a non-string applies_to symbols entry', () => {
+  const markdown = madr({ applies_to: '\n  paths: [src/**]\n  symbols:\n    - 42' });
+  assert.throws(() => parseAdr(markdown), /applies_to/);
+});
+
 test('lintAdrs rejects an accepted ADR with no rules', () => {
   const adr = parseAdr(madr({ rules: ' []' }));
   assert.equal(lintAdrs([adr]).some((finding) => finding.code === 'missing-rules'), true);
@@ -188,6 +202,12 @@ test('adr new writes a proposed template that parses with the requested title', 
 test('adrDimension publishes accepted ADR rules as adr: members', () => {
   const dimension = adrDimension([parseAdr(madr())]);
   assert.deepEqual(dimension.members.map((member) => member.id), ['adr:ADR-0001/R1']);
+});
+
+test('adrDimension cuts a long rule label at a word boundary with an ellipsis', () => {
+  const words = Array.from({ length: 40 }, (_, index) => `word${index}`);
+  const dimension = adrDimension([parseAdr(madr({ rules: `\n  - id: R1\n    text: ${JSON.stringify(words.join(' '))}` }))]);
+  assert.equal(dimension.members[0]!.label, `${words.slice(0, 18).join(' ')}…`);
 });
 
 // --- applies_to scoping -----------------------------------------------------
