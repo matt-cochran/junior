@@ -355,6 +355,15 @@ function assumptionAttention(t:any, answer:any):AssumptionAttention {
  }};
 }
 
+/** The attention for an unresolved blocking assumption: advisory when generic, clarify otherwise. */
+function assumptionDecision(base:{threshold:number; probabilities:Record<string,number|null>; toolPlan:ToolRoute|null}, assumptions:BoolVerdict, detail:ReturnType<typeof clarifyDetail>, assumption:AssumptionAttention):JevAttention {
+ if (assumption.kind === 'advisory') {
+  return {target:'manager',decision:'advisory',trigger:'blocking_assumptions_advisory',...base,reason:'generic blocking assumption; no contract element named',probability:assumptions.probability};
+ }
+ const extra = assumption.kind === 'specific' ? assumption.detail : detail;
+ return {target:'manager',decision:'clarify',trigger:'blocking_assumptions',...base,reason:assumptionClarifyReason(assumptions),probability:assumptions.probability,...extra};
+}
+
 function preflightAttention(error:string|undefined, frontier:BoolVerdict, clear:BoolVerdict, assumptions:BoolVerdict, routing:ToolRoute|null, detail:ReturnType<typeof clarifyDetail>, assumption:AssumptionAttention):JevAttention {
  const probabilities = { requires_frontier:frontier.probability, contract_clear:clear.probability, blocking_assumptions:assumptions.probability };
  const base = {threshold:CONFIDENCE_THRESHOLD,probabilities,toolPlan:routing};
@@ -367,11 +376,7 @@ function preflightAttention(error:string|undefined, frontier:BoolVerdict, clear:
     : clear.verdict !== 'true'
      ? {target:'manager',decision:'clarify',trigger:'contract_clear',...base,reason:contractClarifyReason(clear.probability),probability:clear.probability,...detail}
      : assumptions.verdict !== 'false'
-      ? assumption.kind === 'advisory'
-       ? {target:'manager',decision:'advisory',trigger:'blocking_assumptions_advisory',...base,reason:'generic blocking assumption; no contract element named',probability:assumptions.probability}
-       : assumption.kind === 'specific'
-        ? {target:'manager',decision:'clarify',trigger:'blocking_assumptions',...base,reason:assumptionClarifyReason(assumptions),probability:assumptions.probability,...assumption.detail}
-        : {target:'manager',decision:'clarify',trigger:'blocking_assumptions',...base,reason:assumptionClarifyReason(assumptions),probability:assumptions.probability,...detail}
+      ? assumptionDecision(base, assumptions, detail, assumption)
       : {target:'commodity',decision:'delegate',trigger:'requires_frontier',...base,reason:'Suitable for bounded commodity execution with independent checks and manager review.',probability:frontier.probability};
 }
 
