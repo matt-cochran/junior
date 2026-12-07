@@ -26,6 +26,7 @@ import { catalogIds, modelUpdates, priceComparable, priceDelta, type ModelUpdate
 import type { CatalogFetch, ModelPrice } from './models.ts';
 import { requireHuman, type HumanApprovalOptions } from './human-approval.ts';
 import { gitCommonDir, updateRepoModelApproval } from './repo-scope.ts';
+import { LOCAL_CONFIG_FILE, PROJECT_CONFIG_FILE, configWritePath } from './project-config.ts';
 
 export type ModelChange = { profile: string; from: string; to: string; isDefault: boolean; price: PriceDelta };
 export type ModelRefusal = { profile: string; to: string; reason: string };
@@ -104,61 +105,83 @@ export function planUpgrades(config: ModelConfig, updates: ModelUpdate[], opts: 
   return { changes, refused, waiting };
 }
 
-/**
- * Rewrite `<cwd>/delivery.config.json` with the planned changes, preserving
- * every other key and the 2-space JSON formatting with a trailing newline. A
- * default-profile change sets the top-level `model`; a non-default change
- * updates (or adds) the matching `models.roster` entry by profile id. A missing
- * file is created from the minimal `{provider, model, models:{routing:'auto'}}`
- * shape. With no changes the file is left untouched.
- */
-export function applyUpgrades(cwd: string, changes: ModelChange[], fs: ConfigFs = DEFAULT_CONFIG_FS): { path: string; written: boolean } {
-  const path = join(cwd, 'delivery.config.json');
-  if (!changes || changes.length === 0) return { path, written: false };
-
-  let obj: any;
+/** Read one config file for a writer that must preserve its other keys. */
+function readConfigObject(fs: ConfigFs, path: string): any {
   try {
-    obj = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, 'utf8')) : null;
+    const parsed = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, 'utf8')) : null;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch {
-    obj = null;
+    return {};
   }
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) obj = {};
-  if (!obj.provider) obj.provider = 'openrouter';
+}
+
+function writeConfigObject(fs: ConfigFs, path: string, obj: any): void {
+  fs.writeFileSync(path, JSON.stringify(obj, null, 2) + '\n');
+}
+
+/** Write a default-profile model change to the personal file the seam assigns. */
+function writeDefaultChanges(cwd: string, path: string, changes: ModelChange[], fs: ConfigFs): void {
+  const obj = readConfigObject(fs, path);
+  if (path === join(cwd, PROJECT_CONFIG_FILE)) {
+    if (!obj.provider) obj.provider = 'openrouter';
+    if (!obj.models || typeof obj.models !== 'object' || Array.isArray(obj.models)) obj.models = {};
+    if (obj.models.routing === undefined) obj.models.routing = 'auto';
+  }
+  for (const change of changes) obj.model = change.to;
+  if (obj.model === undefined) obj.model = changes[0].from;
+  writeConfigObject(fs, path, obj);
+}
+
+/** Write non-default roster changes to the team file the seam assigns. */
+function writeTeamChanges(cwd: string, path: string, changes: ModelChange[], firstFrom: string, fs: ConfigFs): void {
+  const obj = readConfigObject(fs, path);
   if (!obj.models || typeof obj.models !== 'object' || Array.isArray(obj.models)) obj.models = {};
   if (obj.models.routing === undefined) obj.models.routing = 'auto';
-
+  if (path === join(cwd, PROJECT_CONFIG_FILE) && !fs.existsSync(join(cwd, LOCAL_CONFIG_FILE))) {
+    if (!obj.provider) obj.provider = 'openrouter';
+    if (obj.model === undefined) obj.model = firstFrom;
+  }
   for (const change of changes) {
-    if (change.isDefault) {
-      obj.model = change.to;
-      continue;
-    }
     if (!Array.isArray(obj.models.roster)) obj.models.roster = [];
     const existing = obj.models.roster.find((entry: any) => entry && typeof entry === 'object' && entry.id === change.profile);
     if (existing) existing.model = change.to;
     else obj.models.roster.push({ id: change.profile, model: change.to });
   }
-  if (obj.model === undefined) obj.model = changes[0].from;
-
-  fs.writeFileSync(path, JSON.stringify(obj, null, 2) + '\n');
-  return { path, written: true };
+  writeConfigObject(fs, path, obj);
 }
 
-/** Write `models.approved` back to delivery.config.json, preserving every other
- * top-level and `models` key. Returns false when the list did not change. */
+/**
+ * Rewrite the layered config with the planned changes, preserving every other
+ * key and the 2-space JSON formatting with a trailing newline. A default-profile
+ * change is a personal `model` setting and goes to the file `configWritePath`
+ * assigns (the local overlay when it exists); a non-default change is a team
+ * `models.roster` entry and goes to `delivery.config.json`. With no changes the
+ * files are left untouched.
+ */
+export function applyUpgrades(cwd: string, changes: ModelChange[], fs: ConfigFs = DEFAULT_CONFIG_FS): { path: string; written: boolean } {
+  const projectPath = join(cwd, PROJECT_CONFIG_FILE);
+  if (!changes || changes.length === 0) return { path: projectPath, written: false };
+
+  const personal = changes.filter((change) => change.isDefault);
+  const team = changes.filter((change) => !change.isDefault);
+  const personalPath = personal.length > 0 ? configWritePath(cwd, 'model') : null;
+  const teamPath = team.length > 0 ? configWritePath(cwd, 'models') : null;
+  if (personalPath) writeDefaultChanges(cwd, personalPath, personal, fs);
+  if (teamPath) writeTeamChanges(cwd, teamPath, team, changes[0].from, fs);
+  return { path: personalPath ?? teamPath ?? projectPath, written: true };
+}
+
+/** Write `models.approved` (a team key) back through `configWritePath`,
+ * preserving every other top-level and `models` key. Returns false when the
+ * list did not change. */
 function writeApproved(cwd: string, approved: string[], fs: ConfigFs = DEFAULT_CONFIG_FS): boolean {
-  const path = join(cwd, 'delivery.config.json');
-  let obj: any;
-  try {
-    obj = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, 'utf8')) : null;
-  } catch {
-    obj = null;
-  }
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) obj = {};
+  const path = configWritePath(cwd, 'models');
+  const obj = readConfigObject(fs, path);
   if (!obj.models || typeof obj.models !== 'object' || Array.isArray(obj.models)) obj.models = {};
   const before = JSON.stringify(Array.isArray(obj.models.approved) ? obj.models.approved : []);
   obj.models.approved = approved;
   if (before === JSON.stringify(approved)) return false;
-  fs.writeFileSync(path, JSON.stringify(obj, null, 2) + '\n');
+  writeConfigObject(fs, path, obj);
   return true;
 }
 

@@ -12,9 +12,9 @@ import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, hostname } from 'node:os';
 import { join } from 'node:path';
-import { acquireLock, ensureLocalExcludes, provisionIsolationSetup, validateIsolationSetup } from './isolation.ts';
+import { acquireLock, ensureLocalExcludes, lockPathFor, otherKindLockConflict, ownedFileLockKeys, provisionIsolationSetup, validateIsolationSetup } from './isolation.ts';
 import { createManualClock } from './clock.ts';
 import { parseCommandPolicy } from './command-policy.ts';
 
@@ -370,4 +370,95 @@ test('acquireLock records the injected clock time as startedAt', (t) => {
   assert.equal(payload.startedAt, '2026-03-04T05:06:07.890Z');
   assert.equal(payload.id, 'a');
   assert.equal('clock' in payload, false);
+});
+
+// ---------------------------------------------------------------------------
+// Per-owned-file run locks for isolation none (#306).
+//
+// These scenarios drive the public lock helpers and the run entry point. Each
+// asserts one observable outcome: the lock keys a contract owns, a stale lock
+// reclaimed on stderr, cross-kind exclusion, or the absence of a partial run
+// directory after a refused start.
+// ---------------------------------------------------------------------------
+
+
+test('ownedFileLockKeys scopes one file lock per owned path in sorted order', () => {
+  const keys = ownedFileLockKeys({ scope: { owned: ['src/z.ts', './src/a.ts'] } }, '/repo');
+  assert.deepEqual(keys, ['file:/repo:src/a.ts', 'file:/repo:src/z.ts']);
+});
+
+test('ownedFileLockKeys keeps the checkout lock when the contract owns no files', () => {
+  assert.deepEqual(ownedFileLockKeys({}, '/repo'), ['checkout:/repo']);
+});
+
+test('acquireLock reclaims a lock whose holder pid is not running', (t) => {
+  const root = arena(t);
+  const lockDir = join(root, 'locks');
+  mkdirSync(lockDir, { recursive: true });
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid!;
+  const key = 'file:/repo:src/a.ts';
+  writeFileSync(lockPathFor(lockDir, key), JSON.stringify({ key, pid: deadPid, hostname: hostname() }));
+  assert.ok(acquireLock(lockDir, key).handle);
+});
+
+test('acquireLock reports a reclaimed stale lock path and dead pid on stderr', (t) => {
+  const root = arena(t);
+  const lockDir = join(root, 'locks');
+  mkdirSync(lockDir, { recursive: true });
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid!;
+  const key = 'file:/repo:src/a.ts';
+  const lockPath = lockPathFor(lockDir, key);
+  writeFileSync(lockPath, JSON.stringify({ key, pid: deadPid, hostname: hostname() }));
+  const writes: string[] = [];
+  const original = process.stderr.write;
+  process.stderr.write = ((chunk: any) => { writes.push(String(chunk)); return true; }) as any;
+  try {
+    acquireLock(lockDir, key).handle?.release();
+  } finally {
+    process.stderr.write = original;
+  }
+  assert.match(writes.join(''), new RegExp(`reclaimed stale lock .*${deadPid} not running`));
+});
+
+test('a checkout lock blocks a file lock in the same checkout', (t) => {
+  const root = arena(t);
+  const lockDir = join(root, 'locks');
+  const held = acquireLock(lockDir, 'checkout:/repo', { id: 'holder-run' });
+  t.after(() => held.handle?.release());
+  assert.match(otherKindLockConflict(lockDir, '/repo', 'file') ?? '', /holder-run/);
+});
+
+test('a file lock blocks a checkout lock in the same checkout', (t) => {
+  const root = arena(t);
+  const lockDir = join(root, 'locks');
+  const held = acquireLock(lockDir, 'file:/repo:src/a.ts', { id: 'holder-run' });
+  t.after(() => held.handle?.release());
+  assert.match(otherKindLockConflict(lockDir, '/repo', 'checkout') ?? '', /src\/a\.ts/);
+});
+
+test('a run with disjoint owned files proceeds while another file lock is held', async (t) => {
+  const root = arena(t);
+  const held = acquireLock(join(root, '.delivery', 'locks'), `file:${root}:src/a.ts`, { id: 'holder-run' });
+  t.after(() => held.handle?.release());
+  const { run } = await import('./worker.ts');
+  const r = await run({ id: 'disjoint', deliverable: 'lock', cwd: root, acceptance: ['ok'], externalContextConsent: true, scope: { owned: ['src/b.ts'] }, checks: [{ command: process.execPath, args: ['-e', 'process.exit(0)'] }] }, true);
+  assert.equal(r.status, 'simulation_passed');
+});
+
+test('a run refused by an overlapping owned-file lock names the overlapping file', async (t) => {
+  const root = arena(t);
+  const held = acquireLock(join(root, '.delivery', 'locks'), `file:${root}:src/a.ts`, { id: 'holder-run' });
+  t.after(() => held.handle?.release());
+  const { run } = await import('./worker.ts');
+  const r = await run({ id: 'locked', deliverable: 'lock', cwd: root, acceptance: ['ok'], scope: { owned: ['src/a.ts'] }, checks: [{ command: process.execPath, args: ['-e', 'process.exit(0)'] }] }, true);
+  assert.match(r.workerError, /src\/a\.ts/);
+});
+
+test('a run refused by an overlapping owned-file lock leaves no partial run directory', async (t) => {
+  const root = arena(t);
+  const held = acquireLock(join(root, '.delivery', 'locks'), `file:${root}:src/a.ts`, { id: 'holder-run' });
+  t.after(() => held.handle?.release());
+  const { run } = await import('./worker.ts');
+  await run({ id: 'locked', deliverable: 'lock', cwd: root, acceptance: ['ok'], scope: { owned: ['src/a.ts'] }, checks: [{ command: process.execPath, args: ['-e', 'process.exit(0)'] }] }, true);
+  assert.equal(existsSync(join(root, '.delivery', 'locked')), false);
 });

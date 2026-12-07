@@ -136,52 +136,68 @@ function isStoreCli(command:string):boolean {
  return /^(?:junior\s+matrix\b|crossmatrix-mcp\b)/.test(trimmed);
 }
 
+function inputPath(input:any):string|undefined {
+ const path=input && typeof input === 'object' ? input.path : undefined;
+ return typeof path === 'string' && path.trim() ? path : undefined;
+}
+
+function guardReadPath(input:any, cwd:string, storeRoots:string[]):{block:true; reason:string}|null {
+ const path=inputPath(input);
+ if (path && insideStore(resolve(cwd,path),storeRoots)) return { block:true, reason:CROSSMATRIX_STORE_REASON };
+ return null;
+}
+
+function guardWritePath(input:any, env:GuardEnv, cwd:string, storeRoots:string[]):{block:true; reason:string}|null {
+ const path=inputPath(input);
+ if (!path) return null;
+ const resolved=resolve(cwd,path);
+ if (insideStore(resolved,storeRoots)) return { block:true, reason:CROSSMATRIX_STORE_REASON };
+ if (insideApprovalStore(resolved,storeRoots,repoStoreDirs(storeRoots))) return { block:true, reason:APPROVAL_STORE_REASON };
+ if (insideGitMetadata(resolved) || insideGitMetadata(realTarget(resolved))) return { block:true, reason:GIT_METADATA_REASON };
+ const roots=writeRoots(env);
+ if (!roots.length) return null;
+ if (!roots.some((root)=>within(root, resolved))) {
+  return { block:true, reason:`Junior isolation: writes are limited to the execution checkout (${roots[0]}); use a relative path.` };
+ }
+ return null;
+}
+
+/** A bash command naming the source checkout outside `.delivery` is refused. */
+function guardSourceCheckout(command:string, source:string):{block:true; reason:string}|null {
+ const root=resolve(source);
+ const reason='Junior isolation: the source checkout is off limits; run commands inside the execution checkout.';
+ for (let at=command.indexOf(root); at !== -1; at=command.indexOf(root, at+root.length)) {
+  const next=command.charAt(at+root.length);
+  // The bare root (`cd /src`, `"/src"`) is the source checkout itself.
+  if (next !== '/') { if (next === '' || !/[\w.-]/.test(next)) return { block:true, reason }; continue; }
+  const segment=command.slice(at+root.length+1).split(/[\/\s'"]/)[0];
+  if (segment !== '.delivery') return { block:true, reason };
+ }
+ return null;
+}
+
+function guardBashPath(input:any, env:GuardEnv, cwd:string, storeRoots:string[]):{block:true; reason:string}|null {
+ const command=input && typeof input === 'object' ? input.command : undefined;
+ if (typeof command !== 'string') return null;
+ if (!isStoreCli(command) && mentionsStore(command)) return { block:true, reason:CROSSMATRIX_STORE_REASON };
+ if (mentionsApprovalStore(command)) return { block:true, reason:APPROVAL_STORE_REASON };
+ if (mentionsRepoStore(command, repoStoreDirs(storeRoots))) return { block:true, reason:APPROVAL_STORE_REASON };
+ const source=env?.JUNIOR_PI_SOURCE_ROOT;
+ if (typeof source !== 'string' || !source.trim()) return null;
+ return guardSourceCheckout(command, source);
+}
+
 /** Enforce worktree isolation at the tool boundary. Returns a blocking
  * instruction for a write/edit outside the configured write roots, for a bash
  * command that reaches into the source checkout outside `.delivery`, for a
- * tool call that touches the read-only `.crossmatrix/` store, or for a write,
+ * tool call that touches the read-only .crossmatrix/ store, or for a write,
  * edit or bash command that touches a human approval store. Everything else
  * (including any tool when its guard variable is unset) is allowed via null. */
 export function guardPathAccess(toolName:string, input:any, env:GuardEnv, cwd:string):{block:true; reason:string}|null {
  const storeRoots=[cwd, ...(typeof env?.JUNIOR_PI_SOURCE_ROOT==='string' && env.JUNIOR_PI_SOURCE_ROOT.trim() ? [env.JUNIOR_PI_SOURCE_ROOT] : [])];
- if (PATH_READ_TOOLS.has(toolName)) {
-  const path=input && typeof input === 'object' ? input.path : undefined;
-  if (typeof path === 'string' && path.trim() && insideStore(resolve(cwd,path),storeRoots)) return { block:true, reason:CROSSMATRIX_STORE_REASON };
-  return null;
- }
- if (toolName === 'write' || toolName === 'edit') {
-  const path=input && typeof input === 'object' ? input.path : undefined;
-  if (typeof path === 'string' && path.trim() && insideStore(resolve(cwd,path),storeRoots)) return { block:true, reason:CROSSMATRIX_STORE_REASON };
-  if (typeof path === 'string' && path.trim() && insideApprovalStore(resolve(cwd,path),storeRoots,repoStoreDirs(storeRoots))) return { block:true, reason:APPROVAL_STORE_REASON };
-  if (typeof path === 'string' && path.trim() && (insideGitMetadata(resolve(cwd,path)) || insideGitMetadata(realTarget(resolve(cwd,path))))) return { block:true, reason:GIT_METADATA_REASON };
-  const roots=writeRoots(env);
-  if (!roots.length) return null;
-  if (typeof path !== 'string' || !path.trim()) return null;
-  const resolved=resolve(cwd, path);
-  if (!roots.some((root)=>within(root, resolved))) {
-   return { block:true, reason:`Junior isolation: writes are limited to the execution checkout (${roots[0]}); use a relative path.` };
-  }
-  return null;
- }
- if (toolName === 'bash') {
-  const command=input && typeof input === 'object' ? input.command : undefined;
-  if (typeof command !== 'string') return null;
-  if (!isStoreCli(command) && mentionsStore(command)) return { block:true, reason:CROSSMATRIX_STORE_REASON };
-  if (mentionsApprovalStore(command)) return { block:true, reason:APPROVAL_STORE_REASON };
-  if (mentionsRepoStore(command, repoStoreDirs(storeRoots))) return { block:true, reason:APPROVAL_STORE_REASON };
-  const source=env?.JUNIOR_PI_SOURCE_ROOT;
-  if (typeof source !== 'string' || !source.trim()) return null;
-  const root=resolve(source);
-  const reason='Junior isolation: the source checkout is off limits; run commands inside the execution checkout.';
-  for (let at=command.indexOf(root); at !== -1; at=command.indexOf(root, at+root.length)) {
-   const next=command.charAt(at+root.length);
-   // The bare root (`cd /src`, `"/src"`) is the source checkout itself.
-   if (next !== '/') { if (next === '' || !/[\w.-]/.test(next)) return { block:true, reason }; continue; }
-   const segment=command.slice(at+root.length+1).split(/[\/\s'"]/)[0];
-   if (segment !== '.delivery') return { block:true, reason };
-  }
-  return null;
- }
+ if (PATH_READ_TOOLS.has(toolName)) return guardReadPath(input, cwd, storeRoots);
+ if (toolName === 'write' || toolName === 'edit') return guardWritePath(input, env, cwd, storeRoots);
+ if (toolName === 'bash') return guardBashPath(input, env, cwd, storeRoots);
  return null;
 }
 

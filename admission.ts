@@ -13,6 +13,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { systemClock, type Clock } from './clock.ts';
 import { stripCommandPrefixes } from './command-policy.ts';
+import { readProjectConfig } from './project-config.ts';
 
 export interface MachinePool {
   /** Command prefixes (argv joined by spaces) that belong to this pool, e.g. `["dotnet", "msbuild"]`. */
@@ -162,12 +163,9 @@ export function validateMachineConfig(value: unknown): void {
 }
 
 function machineFromConfigFile(cwd: string): unknown {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(join(cwd, 'delivery.config.json'), 'utf8'));
-    return isRecord(parsed) ? parsed.machine : undefined;
-  } catch {
-    return undefined;
-  }
+  const project = readProjectConfig(cwd);
+  if (project.errors.length > 0) return undefined;
+  return isRecord(project.config) ? project.config.machine : undefined;
 }
 
 /** delivery.config.json `machine`, then the contract's `machine`, over the defaults. */

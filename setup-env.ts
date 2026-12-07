@@ -4,6 +4,7 @@ import { join, dirname, delimiter } from 'node:path';
 import { runSync } from './spawn-sync.ts';
 import { fileURLToPath } from 'node:url';
 import { ISOLATION_FLAGS, parsePiCapabilities } from './pi-isolation.ts';
+import { PROJECT_CONFIG_FILE, readProjectConfig } from './project-config.ts';
 
 /** Pi itself requires Node 22.19 or newer; the worker is tested on Node 24+. */
 export const SUPPORTED_NODE_MIN = '22.19.0';
@@ -237,14 +238,25 @@ export type Defaults = { provider:string; model:string; source:'builtin'|'projec
 /** Load project defaults for `run`. An explicit task provider/model always
  * takes precedence; the built-in defaults apply when no project config exists. */
 export function loadDefaults(cwd:string, deps:SetupDeps = {}):Defaults {
- const path=join(cwd,'delivery.config.json');
- if (exists(deps,path)) {
-  try {
-   const j=JSON.parse(readText(deps,path));
-   const provider=typeof j?.provider==='string' && j.provider.trim() ? j.provider : DEFAULT_PROVIDER;
-   const model=typeof j?.model==='string' && j.model.trim() ? j.model : DEFAULT_MODEL;
-   return {provider, model, source:'project', path};
-  } catch { /* a malformed config falls back to built-ins */ }
+ // The injectable read seams remain for the setup unit tests; production reads
+ // the layered project configuration through the seam.
+ if (deps.readFile || deps.exists) {
+  const path=join(cwd,PROJECT_CONFIG_FILE);
+  if (exists(deps,path)) {
+   try {
+    const j=JSON.parse(readText(deps,path));
+    const provider=typeof j?.provider==='string' && j.provider.trim() ? j.provider : DEFAULT_PROVIDER;
+    const model=typeof j?.model==='string' && j.model.trim() ? j.model : DEFAULT_MODEL;
+    return {provider, model, source:'project', path};
+   } catch { /* a malformed config falls back to built-ins */ }
+  }
+  return {provider:DEFAULT_PROVIDER, model:DEFAULT_MODEL, source:'builtin', path:null};
  }
- return {provider:DEFAULT_PROVIDER, model:DEFAULT_MODEL, source:'builtin', path:null};
+ const project=readProjectConfig(cwd);
+ if (project.errors.length > 0) return {provider:DEFAULT_PROVIDER, model:DEFAULT_MODEL, source:'builtin', path:null};
+ if (!project.present.project && !project.present.local) return {provider:DEFAULT_PROVIDER, model:DEFAULT_MODEL, source:'builtin', path:null};
+ const provider=typeof project.config.provider==='string' && project.config.provider.trim() ? project.config.provider : DEFAULT_PROVIDER;
+ const model=typeof project.config.model==='string' && project.config.model.trim() ? project.config.model : DEFAULT_MODEL;
+ const path=project.present.project ? project.paths.project : project.paths.local;
+ return {provider, model, source:'project', path};
 }

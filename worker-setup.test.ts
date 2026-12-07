@@ -85,20 +85,20 @@ test('Init creates defaults and example task only when absent; repeat preserves'
  const deps=setupDeps(cwd,{installedPi:{name:PI_PACKAGE,version:TESTED_PI_VERSION}});
  const first:any=init(deps);
  assert.equal(first.command,'init');
- assert.ok(first.created.includes('delivery.config.json'));
+ assert.ok(first.created.includes('delivery.local.json'));
  assert.ok(first.created.includes('tasks/example-task.json'));
- const cfg=JSON.parse(readFileSync(join(cwd,'delivery.config.json'),'utf8'));
+ const cfg=JSON.parse(readFileSync(join(cwd,'delivery.local.json'),'utf8'));
  assert.equal(cfg.provider,DEFAULT_PROVIDER);
  assert.equal(cfg.model,DEFAULT_MODEL);
  assert.equal(cfg.pi.testedVersion,TESTED_PI_VERSION);
  // A local edit survives a repeat init.
  const custom='{"provider":"custom","model":"custom/model"}\n';
- writeFileSync(join(cwd,'delivery.config.json'),custom);
+ writeFileSync(join(cwd,'delivery.local.json'),custom);
  const second:any=init(deps);
  assert.deepEqual(second.created,[]);
- assert.ok(second.preserved.includes('delivery.config.json'));
+ assert.ok(second.preserved.includes('delivery.local.json'));
  assert.ok(second.preserved.includes('tasks/example-task.json'));
- assert.equal(readFileSync(join(cwd,'delivery.config.json'),'utf8'),custom);
+ assert.equal(readFileSync(join(cwd,'delivery.local.json'),'utf8'),custom);
 });
 test('Ordinary init reports install instruction and never invokes npm',()=>{
  const cwd=mkdtempSync(join(tmpdir(),'delivery-init-'));

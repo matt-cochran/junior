@@ -12,6 +12,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, normalize, relative, sep } from 'node:path';
 import { runSync } from './spawn-sync.ts';
 import type { GateSubject } from './adr-gate.ts';
+import { hasGeneratedHeader } from './adr-config.ts';
 
 /** The whole-change diff is bounded to this many characters, whole hunks first. */
 export const WHOLE_CHANGE_TEXT_LIMIT = 60_000;
@@ -32,7 +33,7 @@ export interface WholeChangeOptions {
   /** Test seam: the git runner; defaults to the sandbox-safe synchronous runner. */
   git?: WholeChangeGit;
   /** #291: paths left out of the subject (generated, vendored, lock files). */
-  exclude?: (path: string) => boolean;
+  exclude?: ((path: string) => boolean) & { readonly disabled?: boolean };
 }
 
 /** The `b/` path of a `diff --git` header line, unquoted. */
@@ -385,9 +386,20 @@ export function changeGraph({root, files}: {root: string; files: readonly string
  * hunks and is bounded so the complete subject stays within the 60,000
  * character limit.
  */
+function hasGeneratedFileHeader(root: string, path: string): boolean {
+  try {
+    return hasGeneratedHeader(readFileSync(join(root, path), 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
 export function buildWholeChangeSubject(opts: WholeChangeOptions): GateSubject {
   const changed = changedPaths(opts);
-  const keep = (path: string) => opts.exclude === undefined || !opts.exclude(path);
+  const detectGenerated = opts.exclude === undefined || !opts.exclude.disabled;
+  const keep = (path: string) =>
+    (opts.exclude === undefined || !opts.exclude(path))
+    && !(detectGenerated && hasGeneratedFileHeader(opts.root, path));
   const kept = changed.files.filter(keep);
   // Every changed path excluded: keep the list so the gate drops the subject
   // as excluded instead of judging an empty, file-less change.

@@ -10,6 +10,7 @@ import { readLocalCatalog, type ModelPrice } from './models.ts';
 import { loadModelConfig, type ModelConfig } from './roster.ts';
 import { modelUpdates, readCachedCatalog } from './model-updates.ts';
 import { GATEWAY_KINDS, GATEWAYS, validateJevProvider, resolveGatewayKey, resolveJevGateway, type GatewayKind, type JevProvider } from './gateway.ts';
+import { applyCapabilityOverrides, describeCapabilities, validateCapabilityOverrides } from './jev-transport.ts';
 import { agentDir, compareSemver, checkPi, exists, loadDefaults, readText, SUPPORTED_NODE_MIN, DEFAULT_PROVIDER, PI_PACKAGE, TESTED_PI_VERSION, type SetupDeps } from './setup-env.ts';
 import { inspectSkill, skillMessageLines, type SkillReadiness } from './setup-skill.ts';
 import type { InitResult } from './setup-init.ts';
@@ -18,6 +19,8 @@ import { inspectAgentInstructions } from './agent-instructions.ts';
 import { readDataPolicy } from './data-policy.ts';
 import { DEFAULT_MACHINE_CONFIG, admissionSnapshot, resolveMachineConfig, type AdmissionSnapshot } from './admission.ts';
 import type { Clock } from './clock.ts';
+import { LOCAL_CONFIG_FILE, PROJECT_CONFIG_FILE, mergeProjectConfig, readProjectConfig, type ConfigFileError, type ConfigSource } from './project-config.ts';
+import { runSync } from './spawn-sync.ts';
 
 export type CredentialCheck = { provider:string; present:boolean; sources:string[]; providers:string[] };
 
@@ -194,13 +197,27 @@ function describeModel(config:ModelConfig, catalogIds:string[], prices:Record<st
 
 export type TestedPi = { name:string; version:string; source:'project'|'builtin' };
 
+/** #311: the layered project config read through the injected file system.
+ * A malformed file throws, as the single-file readers did. */
+function layeredConfig(cwd:string, deps:SetupDeps):any {
+ const read=(name:string):Record<string, unknown>|null=>{
+  const path=join(cwd,name);
+  return exists(deps,path) ? JSON.parse(readText(deps,path)) : null;
+ };
+ return mergeProjectConfig(read(PROJECT_CONFIG_FILE), read(LOCAL_CONFIG_FILE));
+}
+
+/** True when either config file exists. */
+function hasProjectConfig(cwd:string, deps:SetupDeps):boolean {
+ return exists(deps,join(cwd,PROJECT_CONFIG_FILE)) || exists(deps,join(cwd,LOCAL_CONFIG_FILE));
+}
+
 /** Resolve the tested Pi version pinned in the project config, falling back to
  * the built-in pin. Used only for doctor pairing/diagnosis; it never installs. */
 export function loadTestedPi(cwd:string, deps:SetupDeps = {}):TestedPi {
- const path=join(cwd,'delivery.config.json');
- if (exists(deps,path)) {
+ if (hasProjectConfig(cwd,deps)) {
   try {
-   const j=JSON.parse(readText(deps,path));
+   const j=layeredConfig(cwd,deps);
    const name=typeof j?.pi?.name==='string' && j.pi.name.trim() ? j.pi.name : PI_PACKAGE;
    const version=typeof j?.pi?.testedVersion==='string' && /^\d+\.\d+\.\d+/.test(j.pi.testedVersion) ? j.pi.testedVersion : null;
    if (version) return {name, version, source:'project'};
@@ -222,6 +239,9 @@ export type JevGatewayStatus = {
  routes?:Record<string, GatewayKind|null>;
  endpoint?:string;
  transport?:'pi'|'http';
+ /** #308: the resolved provider's request budget, pacing, retry policy and
+  * error taxonomy, after the project's `jev.limits` overrides. */
+ limits?:Record<string, unknown>;
  /** Present only when an explicit provider lacks its key or the configured
   * value is invalid. The message never contains a key value (ADR-0006 R5). */
  error?:string;
@@ -267,11 +287,15 @@ export function inspectLitellm(deps:SetupDeps = {}):LitellmStatus {
 /** Read `jev.provider` from project config. Missing means auto; malformed
  * configuration is reported as an error by inspectGateways. */
 function readJevProvider(cwd:string, deps:SetupDeps):unknown {
- const path=join(cwd,'delivery.config.json');
- if (!exists(deps,path)) return 'auto';
- const j=JSON.parse(readText(deps,path));
- const value=j?.jev?.provider;
+ if (!hasProjectConfig(cwd,deps)) return 'auto';
+ const value=layeredConfig(cwd,deps)?.jev?.provider;
  return value === undefined ? 'auto' : value;
+}
+
+/** #308: `jev.limits` from project config (validated by the caller). */
+function readJevLimits(cwd:string, deps:SetupDeps):unknown {
+ if (!hasProjectConfig(cwd,deps)) return undefined;
+ return layeredConfig(cwd,deps)?.jev?.limits;
 }
 
 /** Report each gateway kind's configuration and source, plus the resolved Jev
@@ -296,8 +320,11 @@ export function inspectGateways(cwd:string, deps:SetupDeps = {}):GatewaysResult 
  try {
   provider=validateJevProvider(readJevProvider(cwd, deps));
   const resolved=resolveJevGateway(provider, {...gatewayDeps, policy:readDataPolicy(cwd)});
+  // Without a key the Pi classifier falls back to OpenRouter's Jev, so its limits apply.
+  const limitsKind=resolved?.kind ?? 'openrouter';
+  const limits=describeCapabilities(applyCapabilityOverrides(GATEWAYS[limitsKind].jev, validateCapabilityOverrides(readJevLimits(cwd, deps))), limitsKind);
   return { kinds, jev:{ provider, resolved:resolved?.kind ?? null, routes:routes(resolved?.kind ?? null),
-   ...(resolved ? { endpoint:`${resolved.baseUrl}/v1/systemone`, transport:resolved.transport } : {}) }, litellm };
+   ...(resolved ? { endpoint:`${resolved.baseUrl}/v1/systemone`, transport:resolved.transport } : {}), limits }, litellm };
  } catch (err) {
   return { kinds, jev:{ provider, resolved:null, routes:routes(null), error:err instanceof Error ? err.message : String(err) }, litellm };
  }
@@ -340,6 +367,35 @@ export type DoctorResult = {
  checks:DoctorCheck[];
  remediation:string[];
 };
+
+
+const WORKTREE_CONFIG_WARNING='git worktree has no delivery.config.json; adr.exclude and gate settings from the main checkout do not apply here';
+
+export type DoctorConfig = {
+  paths:{ project:string; local:string };
+  present:{ project:boolean; local:boolean };
+  errors:ConfigFileError[];
+  sources:Record<string, ConfigSource>;
+  adr:Record<string, ConfigSource>;
+};
+
+/** Read the layered config through the seam for doctor's config section. */
+function inspectDoctorConfig(cwd:string):DoctorConfig {
+  const project=readProjectConfig(cwd);
+  const adr=Object.fromEntries(
+    Object.entries(project.sources).filter(([key])=>key === 'adr' || key.startsWith('adr.')),
+  );
+  return { paths:project.paths, present:project.present, errors:project.errors, sources:project.sources, adr };
+}
+
+/** True in a linked worktree whose main checkout owns the project config. */
+function isLinkedWorktree(cwd:string):boolean {
+  const gitDir=runSync('git',['rev-parse','--git-dir'],{cwd});
+  if (gitDir.status !== 0) return false;
+  const commonDir=runSync('git',['rev-parse','--git-common-dir'],{cwd});
+  if (commonDir.status !== 0) return false;
+  return gitDir.stdout.trim() !== commonDir.stdout.trim();
+}
 
 const BLOCKED_PROBE_WARNING='Pi version probe was blocked by the host (EPERM); Pi execution readiness is unverified and doctor is degraded.';
 
@@ -565,7 +621,7 @@ function coldBuildWarning(cwd:string, deps:DoctorDeps, results:string[]):string|
  const builds:number[]=[];
  let warms=false;
  try {
-  const config=readJsonFile(join(cwd,'delivery.config.json'));
+  const config=readProjectConfig(cwd).config;
   if (warmFromConfigured(config?.isolationSetup)) warms=true;
  } catch { /* an unreadable project config is not a warmFrom setting */ }
  for (const path of results) {
@@ -653,6 +709,8 @@ export function doctor(deps:DoctorDeps = {}, opts:{harness?:string} = {}):Doctor
 
  const warnings:string[]=[];
  if (pi.probeBlocked) warnings.push(BLOCKED_PROBE_WARNING);
+ const config=inspectDoctorConfig(cwd);
+ if (!config.present.project && isLinkedWorktree(cwd)) warnings.push(WORKTREE_CONFIG_WARNING);
  collectProjectWarnings(deps,cwd,provider,warnings,remediation);
  collectModelWarnings(model,warnings);
  const admission=inspectAdmission(deps,cwd);
@@ -690,7 +748,7 @@ export function doctor(deps:DoctorDeps = {}, opts:{harness?:string} = {}):Doctor
  remediation.push(...skillLines);
  const ok=checks.every((c)=>c.ok) && policyOk;
  const verdict:DoctorVerdict=ok ? (pi.probeBlocked ? 'degraded' : 'ready') : 'failed';
- return { command:'doctor', ok, verdict, exitCode:verdict === 'failed' ? 1 : 0, degraded:verdict === 'degraded', warnings, admission:admission.snapshot, node:{version,supported,minimum:SUPPORTED_NODE_MIN}, pi, credentials, model, skill, companions, companionSkills, integrations, integrationsReady:integrations.ready, retention, readiness, gateways, checks, remediation };
+ return { command:'doctor', ok, verdict, exitCode:verdict === 'failed' ? 1 : 0, degraded:verdict === 'degraded', warnings, admission:admission.snapshot, node:{version,supported,minimum:SUPPORTED_NODE_MIN}, pi, credentials, model, skill, companions, companionSkills, integrations, integrationsReady:integrations.ready, retention, readiness, gateways, config, checks, remediation };
 }
 
 export type InitInstallAttempt = { attempted:boolean; ok:boolean };

@@ -14,16 +14,25 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { initHop } from './tools/tools.ts';
+import { createManualClock } from './clock.ts';
 import { MAX_GATE_QUESTIONS, type GateClassifier, type GateQuestion } from './worker.ts';
 import {
   analyze,
   cellQuestionId,
+  batchChars,
+  planBatches,
   renderMarkdown,
   resolveInput,
   type AnalysisInput,
 } from './matrix-analyze.ts';
 
 const NODE = process.execPath;
+
+/** A clock whose sleeps return at once (time still moves), so retry backoff costs no wall time. */
+function instantClock() {
+  const clock = createManualClock(0);
+  return { ...clock, sleep: async (ms: number) => { clock.advance(ms); } };
+}
 const JUNIOR = join(import.meta.dirname, 'junior.ts');
 const FAKE = join(import.meta.dirname, 'tools', 'test-fixtures', 'fake-mcp.mjs');
 
@@ -371,4 +380,154 @@ test('junior matrix analyze --dry-run prints the planned question count', () => 
   writeFileSync(input, JSON.stringify(INPUT));
   const cli = spawnSync(NODE, [JUNIOR, 'matrix', 'analyze', '--input', input, '--dry-run'], { encoding: 'utf8' });
   assert.equal(JSON.parse(cli.stdout).plan.questionCount, 6);
+});
+
+test('a classifier call refused for its credentials stops the analysis instead of scoring unknown cells', async () => {
+  const classify: GateClassifier = async () => ({
+    provider: 'openrouter',
+    model: 'typesafe/jev-1.13',
+    answers: {},
+    stopReason: 'error',
+    errorMessage: 'System One API error (403): permitted hostnames only',
+  });
+  await assert.rejects(analyze({ input: INPUT, classify }), /classifier unavailable \(openrouter typesafe\/jev-1\.13\): System One API error \(403\)/);
+});
+
+test('a classifier result without an answers object becomes malformed error cells, not unknown cells', async () => {
+  const classify: GateClassifier = async () => ({ stopReason: 'stop' });
+  const result = await analyze({ input: INPUT, classify, clock: instantClock() });
+  assert.deepEqual(result.errors?.byKind, { malformed: 6 });
+});
+
+const TOO_LARGE = 'TypeSafe Jev HTTP 400: {"detail":{"error_type":"max_tokens_exceeded"}}';
+
+/** A classifier that refuses any call with more than `maxQuestions` questions as too large. */
+function refusesAbove(maxQuestions: number) {
+  const sizes: number[] = [];
+  const classify: GateClassifier = async ({ questions }) => {
+    const ids = Object.keys(questions);
+    sizes.push(ids.length);
+    if (ids.length > maxQuestions) return { provider: 'typesafe', model: 'jev-latest', stopReason: 'error', errorMessage: TOO_LARGE };
+    return { answers: Object.fromEntries(ids.map((id) => [id, { type: 'choice', choice: 'full', confidence: 0.9 }])) };
+  };
+  return { classify, sizes };
+}
+
+const WIDE: AnalysisInput = {
+  items: [{ id: 'x' }],
+  criteria: Array.from({ length: 6 }, (_, index) => ({
+    id: `k${index}`,
+    question: `Does k${index} hold? ${'detail '.repeat(150)}`,
+    weight: 1,
+    scale: [
+      { id: 'none', label: 'None', score: 0 },
+      { id: 'full', label: 'Full', score: 3 },
+    ],
+  })),
+};
+
+test('a batch refused as too large is split and every cell is still scored', async () => {
+  const { classify, sizes } = refusesAbove(2);
+  const result = await analyze({ input: WIDE, classify });
+  assert.deepEqual([result.cells.filter((cell) => cell.known).length, sizes], [6, [6, 3, 2, 1, 3, 2, 1]]);
+});
+
+test('batches are planned under the input limit, not only the question cap', () => {
+  const resolved = resolveInput(WIDE);
+  // ~1,400 serialized characters per cell: a 3,500-character budget fits two cells per request.
+  const batches = planBatches(resolved, MAX_GATE_QUESTIONS, 3500);
+  assert.deepEqual([batches.map((batch) => batch.length), batches.every((batch) => batchChars(resolved, batch) <= 3500)], [[2, 2, 2], true]);
+});
+
+test('a batch only carries its own criteria in state', async () => {
+  const seen: unknown[] = [];
+  const classify: GateClassifier = async ({ state, questions }) => {
+    seen.push((state.criteria as Array<{ id: string }>).map((criterion) => criterion.id));
+    return { answers: Object.fromEntries(Object.keys(questions).map((id) => [id, { type: 'choice', choice: 'full', confidence: 0.9 }])) };
+  };
+  await analyze({ input: WIDE, classify, maxQuestions: 3 });
+  assert.deepEqual(seen, [['k0', 'k1', 'k2'], ['k3', 'k4', 'k5']]);
+});
+
+test('a single cell over the request budget is never sent and becomes a too_large error cell', async () => {
+  let calls = 0;
+  const classify: GateClassifier = async () => { calls += 1; return { answers: {} }; };
+  const input: AnalysisInput = { items: [{ id: 'x' }], criteria: [WIDE.criteria![0]!] };
+  const result = await analyze({ input, classify, maxInputTokens: 100 });
+  assert.deepEqual([calls, result.cells[0]?.error?.kind, result.cells[0]?.known], [0, 'too_large', false]);
+});
+
+test('a single cell the provider still refuses as too large is an error cell, not an uncertain one', async () => {
+  const classify: GateClassifier = async () => ({ provider: 'typesafe', model: 'jev-latest', stopReason: 'error', errorMessage: TOO_LARGE });
+  const result = await analyze({ input: { items: [{ id: 'x' }], criteria: [WIDE.criteria![0]!] }, classify });
+  assert.deepEqual(result.cells.map((cell) => [cell.error?.kind, cell.probability]), [['too_large', null]]);
+});
+
+test('progress counts only answered batches when a refused batch is split', async () => {
+  const { classify } = refusesAbove(2);
+  const reported: number[] = [];
+  await analyze({ input: WIDE, classify, onProgress: (done) => reported.push(done) });
+  assert.deepEqual(reported, [2, 3, 5, 6]);
+});
+
+// --- #308: provider errors, retries and the judgement cache -------------------
+
+/** Answers every question of a call with a confident 'high'/'yes'. */
+function answerAll(questions: Record<string, GateQuestion>) {
+  return { answers: Object.fromEntries(Object.keys(questions).map((id) => [id, { type: 'choice', choice: id.endsWith(':c1') ? 'high' : 'yes', confidence: 0.9 }])) };
+}
+
+test('#308: a 429 with Retry-After is retried and every cell is judged', async () => {
+  let calls = 0;
+  const classify: GateClassifier = async ({ questions }) => {
+    calls += 1;
+    return calls === 1 ? { status: 429, retryAfterMs: 5_000, errorMessage: 'TypeSafe Jev HTTP 429: api_usage_error' } : answerAll(questions);
+  };
+  const result = await analyze({ input: INPUT, classify, clock: instantClock() });
+  assert.deepEqual([result.cells.filter((cell) => cell.known).length, result.usage.retries], [6, 1]);
+});
+
+test('#308: a 5xx that outlasts the retries becomes error cells with the provider message, not unknown cells', async () => {
+  const classify: GateClassifier = async () => ({ status: 503, errorMessage: 'TypeSafe Jev HTTP 503: upstream unavailable' });
+  const result = await analyze({ input: INPUT, classify, clock: instantClock() });
+  assert.deepEqual([result.errors?.byKind, result.errors?.messages, result.review.length], [{ transient: 6 }, ['TypeSafe Jev HTTP 503: upstream unavailable'], 0]);
+});
+
+test('#308: error cells carry probability null and the error kind', async () => {
+  const classify: GateClassifier = async () => ({ status: 500, errorMessage: 'TypeSafe Jev HTTP 500' });
+  const result = await analyze({ input: INPUT, classify, clock: instantClock() });
+  assert.deepEqual(result.cells.map((cell) => [cell.error?.kind, cell.probability, cell.known])[0], ['transient', null, false]);
+});
+
+test('#308: renderMarkdown lists error cells under Errors, not Review', async () => {
+  const classify: GateClassifier = async () => ({ status: 500, errorMessage: 'TypeSafe Jev HTTP 500' });
+  const result = await analyze({ input: INPUT, classify, clock: instantClock() });
+  assert.match(renderMarkdown(result), /## Errors\n\n6 cell\(s\) have no verdict because the provider call failed \(6 transient\)/);
+});
+
+test('#308: a cached question is answered without a classifier call', async () => {
+  const store = new Map<string, { choice: string; confidence: number }>();
+  const cache = { get: (key: string) => store.get(key), set: (key: string, value: { choice: string; confidence: number }) => { store.set(key, value); } };
+  await analyze({ input: INPUT, classify: async ({ questions }) => answerAll(questions), cache });
+  let calls = 0;
+  const second = await analyze({ input: INPUT, classify: async ({ questions }) => { calls += 1; return answerAll(questions); }, cache });
+  assert.deepEqual([calls, second.usage.cachedCells, second.cells.every((cell) => cell.cached && cell.known)], [0, 6, true]);
+});
+
+test('#308: an error cell is never cached', async () => {
+  const store = new Map<string, { choice: string; confidence: number }>();
+  const cache = { get: (key: string) => store.get(key), set: (key: string, value: { choice: string; confidence: number }) => { store.set(key, value); } };
+  await analyze({ input: INPUT, classify: async () => ({ status: 500, errorMessage: 'HTTP 500' }), cache, clock: instantClock() });
+  assert.equal(store.size, 0);
+});
+
+test('#308: no request sent by analyze exceeds the provider budget', async () => {
+  const sizes: number[] = [];
+  const classify: GateClassifier = async ({ state, questions }) => {
+    sizes.push(JSON.stringify(state).length + JSON.stringify(questions).length);
+    return answerAll(questions);
+  };
+  const wide: AnalysisInput = { items: [{ id: 'x' }], criteria: Array.from({ length: 60 }, (_, index) => ({ id: `k${index}`, question: `Q${index} ${'detail '.repeat(800)}`, weight: 1, scale: [{ id: 'yes', label: 'Yes', score: 1 }] })) };
+  await analyze({ input: wide, classify });
+  assert.ok(sizes.length > 1 && sizes.every((size) => size <= 73_728));
 });

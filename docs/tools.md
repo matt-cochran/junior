@@ -10,7 +10,10 @@
 
 `junior tools call [<hop.json>] <fmeca|cpm|crossmatrix|scientific-process|elicitation> <request.json|-> [key=value ...] [--full]`
 executes exactly one upstream MCP call, advances the HOP revision and records
-evidence. The hop defaults to `.delivery/setup/hop.json`. Output is the bare tool
+evidence. The hop is the positional `<hop.json>`, or `--hop <path>` before the
+tool name, or the `JUNIOR_HOP` environment variable, in that order. Otherwise it
+defaults to `.delivery/setup/hop.json`. A recovery hop (a `*.recovery*.json`
+copy) is never picked up implicitly. Output is the bare tool
 result; a failure prints `{ "ok": false, "error": ... }` and exits `1`; `--full`
 prints the whole envelope. The positional tail after the tool selects one of
 three request forms:

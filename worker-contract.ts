@@ -1,4 +1,5 @@
 import { readFileSync, realpathSync } from 'node:fs';
+import { readProjectConfig } from './project-config.ts';
 import { validateMachineConfig } from './admission.ts';
 import { contractLint } from './contract-lint.ts';
 import { resolve, join, relative, isAbsolute, sep } from 'node:path';
@@ -178,9 +179,9 @@ export type ExternalContextAuthorization = {
  * token must be bound to the same provider and project; a bare `true` is the
  * deliberate flag form. */
 function projectConfigConsent(cwd:string, provider:string):{granted:boolean; source:'project'|null; token:string|null; reason:string} {
- let config:any=null;
- try { config=JSON.parse(readFileSync(join(cwd,'delivery.config.json'),'utf8')); } catch { return {granted:false,source:null,token:null,reason:'no project consent config'}; }
- if (!config || typeof config !== 'object' || Array.isArray(config)) return {granted:false,source:null,token:null,reason:'project consent config is malformed'};
+ const project=readProjectConfig(cwd);
+ if (project.errors.length > 0) return {granted:false,source:null,token:null,reason:'no project consent config'};
+ const config:any=project.config;
  const candidates:any[]=[config.externalContextConsent,config.externalContext,config.privacy?.externalContextConsent,config.privacy?.externalContext];
  for (const value of candidates) {
   if (value === true) return {granted:true,source:'project',token:null,reason:'project consent config grants external context egress'};

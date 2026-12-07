@@ -1,0 +1,77 @@
+{
+ "id": "L-RULE",
+ "deliverable": "Implement .cpm-planner/plans/junior-0.23.0/contract.md lines 85-100 (L-RULE) completely and to production grade: Rule text sent to the judge is the full Decision section, or the table or sentence that matches the rule, never a fixed ~500-character prefix (#310.1); applies_to.symbols parsed and validated; C# symbol units (class, method, property) produced, and unit labels never cut mid-token (#310.6)",
+ "cwd": "/home/mc/working/junior",
+ "workflow": "test_first",
+ "acceptance": [
+  "A foreign ADR whose Decision states a rule in a table keeps the header row and the rule's own row in the rule text",
+  "No rule text is cut mid-sentence; a single-rule Decision section up to 4000 characters is kept whole",
+  "applies_to {paths, symbols} front matter and a MADR 'Applies to:' line with symbols parse into appliesTo and appliesToSymbols; the list form still means paths",
+  "A changed .cs file with a class and methods decomposes into symbol units",
+  "Unit labels are cut at a word boundary with an ellipsis, never mid-token"
+ ],
+ "constraints": [
+  "Only modify adr.ts, adr.test.ts, adr-units.ts, adr-units.test.ts, adr-foreign.ts, adr-foreign.test.ts",
+  "Work only inside the current working directory; no commits or pushes; no nested workers",
+  "Do not edit registration files you do not own (package.json, package-lock.json, scripts/build.mjs, junior.ts, CHANGELOG.md, README.md, docs/**); if your change needs registering there, say so in your final message instead",
+  "The specification is .cpm-planner/plans/junior-0.23.0/contract.md lines 85-100; section 0 (lines 6-19) applies to every lane; the project-config.ts seam is already landed and must be used, not re-created",
+  "Production-grade: no TODOs, stubs or placeholders; keep existing behaviour for anything the spec does not change",
+  "Every new or changed test is an atomic scenario with a declarative name and exactly one behavioural assertion against a public outcome",
+  "Any time logic reads the injected clock (clock.ts); never Date.now(), new Date() or global timers in production code",
+  "No function you write or touch may exceed 100 lines, 7 parameters or nesting depth 6",
+  "Do not run the full npm test suite; run only this contract's checks and any single test file you add",
+  "No new dependencies; no network calls in tests"
+ ],
+ "checks": [
+  {
+   "command": "node",
+   "args": [
+    "--env-file=test.env",
+    "--test",
+    "adr.test.ts",
+    "adr-foreign.test.ts",
+    "adr-units.test.ts"
+   ]
+  }
+ ],
+ "scope": {
+  "owned": [
+   "adr.ts",
+   "adr.test.ts",
+   "adr-units.ts",
+   "adr-units.test.ts",
+   "adr-foreign.ts",
+   "adr-foreign.test.ts"
+  ]
+ },
+ "isolation": "worktree",
+ "jev": {
+  "mode": "shadow"
+ },
+ "modelProfile": "general",
+ "execution": {
+  "deadlineMs": 5400000
+ },
+ "context": [
+  {
+   "path": ".cpm-planner/plans/junior-0.23.0/contract.md",
+   "start": 1,
+   "end": 19
+  },
+  {
+   "path": ".cpm-planner/plans/junior-0.23.0/contract.md",
+   "start": 85,
+   "end": 100
+  },
+  {
+   "path": "adr-foreign.ts",
+   "start": 30,
+   "end": 40
+  },
+  {
+   "path": "adr-foreign.ts",
+   "start": 155,
+   "end": 165
+  }
+ ]
+}

@@ -25,7 +25,7 @@ import { recordExternalContextConsent } from './auth.ts';
 import { GatewayError } from './gateway.ts';
 import { loadPlaybooks } from './playbooks.ts';
 import { createManualClock } from './clock.ts';
-import { raceAbort } from './worker-gates.ts';
+import { raceAbort, readProjectJevProvider, readProjectJevLimits } from './worker-gates.ts';
 import { seedSession, run, task, COMMODITY_MODEL, ROUTED_MODEL, cli, resultFile, saved, U, assistant, stream, documentation, bool, gateUsage, gateClassifier, outage, JEVPASS, jsonFetch, captureFetch, typesafeGateway, stubClassifier, PRICING, costReceipt, choice, workflowClassifier, CONTINUATION_CAP, until, continuationFixture, firstAssistant, exhaustCap, completeSegment, driveToContinuation, lengthSegment, driveLengthToContinuation, SESSION_A, priorResult, okExec, setupDeps, writeAgent, withPiDir, modelGate, routingCwd, routeConfig, approvalCwd, pricedAgent, approvalFile, initRepo, exampleTaskFrom, skillSource, codexSkill, claudeSkill, gitRepo, commitFile, wtTask, okSpawn, okTask, priorNone, delay, artifactFor, readRuntime, makeFakeChild, waitForPid, aliveAfter, termIgnoringDescendant, handoffResult, addNestedPackage, cwdCheck, makeDirLink, markerCheck, symlinkEscape, tempGitRepo, localExclude, emptyQuestionHop, artifactTask, deliveryPath, onlineAgent, capturePreflight, contextdir, linkRepo, routingClassifier, routingSeam, routingPlan, stickyCwd, stickyFile, isolationCapabilities, bounded } from './worker-helpers.test.ts';
 
 // --- offline Jev classifier mocks: no SDK load, no paid calls ---
@@ -443,6 +443,75 @@ test('The readiness request asks which contract part is least clear',async()=>{
  const classifier:any=async({questions:q}:any)=>{questions=q;return {stopReason:'stop',answers:JEVPASS};};
  await assessPreflight(task(),classifier);
  assert.deepEqual(Object.keys(questions.contract_part.criteria),[...CONTRACT_PARTS]);
+});
+test('The readiness request asks which contract element a blocking assumption concerns',async()=>{
+ let questions:any;
+ const classifier:any=async({questions:q}:any)=>{questions=q;return {stopReason:'stop',answers:JEVPASS};};
+ await assessPreflight(task(),classifier);
+ assert.equal(questions.assumption_part.type,'choice');
+});
+test('Assumption part options name an acceptance item by its id',async()=>{
+ let questions:any;
+ const classifier:any=async({questions:q}:any)=>{questions=q;return {stopReason:'stop',answers:JEVPASS};};
+ await assessPreflight(task(),classifier);
+ assert.equal(questions.assumption_part.criteria.AC1,'Check passes');
+});
+test('Assumption part options name the deliverable text',async()=>{
+ let questions:any;
+ const classifier:any=async({questions:q}:any)=>{questions=q;return {stopReason:'stop',answers:JEVPASS};};
+ await assessPreflight(task(),classifier);
+ assert.equal(questions.assumption_part.criteria.deliverable,'Smoke test');
+});
+test('Assumption part options name a constraint',async()=>{
+ let questions:any;
+ const classifier:any=async({questions:q}:any)=>{questions=q;return {stopReason:'stop',answers:JEVPASS};};
+ await assessPreflight(task(0,{constraints:['Use Node only']}),classifier);
+ assert.equal(questions.assumption_part.criteria.C1,'Use Node only');
+});
+test('Assumption part options include none',async()=>{
+ let questions:any;
+ const classifier:any=async({questions:q}:any)=>{questions=q;return {stopReason:'stop',answers:JEVPASS};};
+ await assessPreflight(task(),classifier);
+ assert.ok(Object.prototype.hasOwnProperty.call(questions.assumption_part.criteria,'none'));
+});
+test('An enforce assumption clarify quotes the named contract element',async()=>{
+ const pre=await assessPreflight(task(0,{jev:{mode:'enforce'}}),gateClassifier({requires_frontier:bool(0.05),contract_clear:bool(0.95),blocking_assumptions:bool(0.9),assumption_part:choice('AC1',0.9)}));
+ assert.equal(pre.attention.questions?.[0],'What must "Check passes" assume that the contract leaves unstated?');
+});
+test('An enforce assumption naming a contract element blocks readiness',async()=>{
+ const pre=await assessPreflight(task(0,{jev:{mode:'enforce'}}),gateClassifier({requires_frontier:bool(0.05),contract_clear:bool(0.95),blocking_assumptions:bool(0.9),assumption_part:choice('AC1',0.9)}));
+ assert.equal(pre.attention.decision,'clarify');
+});
+test('An enforce generic blocking assumption is advisory',async()=>{
+ const pre=await assessPreflight(task(0,{jev:{mode:'enforce'}}),gateClassifier({requires_frontier:bool(0.05),contract_clear:bool(0.95),blocking_assumptions:bool(0.9),assumption_part:choice('none',0.9)}));
+ assert.equal(pre.attention.decision,'advisory');
+});
+test('An enforce generic blocking assumption gives the generic reason',async()=>{
+ const pre=await assessPreflight(task(0,{jev:{mode:'enforce'}}),gateClassifier({requires_frontier:bool(0.05),contract_clear:bool(0.95),blocking_assumptions:bool(0.9),assumption_part:choice('none',0.9)}));
+ assert.equal(pre.attention.reason,'generic blocking assumption; no contract element named');
+});
+test('An enforce generic blocking assumption passes readiness',async()=>{
+ const pre=await assessPreflight(task(0,{jev:{mode:'enforce'}}),gateClassifier({requires_frontier:bool(0.05),contract_clear:bool(0.95),blocking_assumptions:bool(0.9),assumption_part:choice('none',0.9)}));
+ assert.equal(pre.status,'pass');
+});
+test('An enforce low-confidence assumption element is advisory',async()=>{
+ const pre=await assessPreflight(task(0,{jev:{mode:'enforce'}}),gateClassifier({requires_frontier:bool(0.05),contract_clear:bool(0.95),blocking_assumptions:bool(0.9),assumption_part:choice('AC1',0.5)}));
+ assert.equal(pre.attention.decision,'advisory');
+});
+test('An enforce generic blocking assumption lets the run proceed',async()=>{
+ const classifier=gateClassifier({requires_frontier:bool(0.05),contract_clear:bool(0.95),blocking_assumptions:bool(0.9),assumption_part:choice('none',0.9)});
+ const r=await run(task(0,{jev:{mode:'enforce'}}),true,{classify:classifier});
+ assert.equal(r.status,'simulation_passed');
+});
+test('readProjectJevProvider reads a provider from delivery.local.json',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'delivery-'));
+ writeFileSync(join(dir,'delivery.local.json'),JSON.stringify({jev:{provider:'typesafe'}}));
+ assert.equal(readProjectJevProvider(dir),'typesafe');
+});
+test('readProjectJevLimits reads limits from delivery.local.json',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'delivery-'));
+ writeFileSync(join(dir,'delivery.local.json'),JSON.stringify({jev:{limits:{maxCalls:3}}}));
+ assert.deepEqual(readProjectJevLimits(dir),{maxCalls:3});
 });
 test('A blocking-assumption clarify names the classifier contract part',async()=>{
  const pre=await assessPreflight(task(),gateClassifier({requires_frontier:bool(0.05),contract_clear:bool(0.95),blocking_assumptions:bool(0.83),contract_part:choice('constraints',0.9)}));
