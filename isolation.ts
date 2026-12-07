@@ -11,6 +11,7 @@
 // is reported with an actionable diagnostic and never auto-deleted.
 // ---------------------------------------------------------------------------
 
+import { readProjectConfig } from './project-config.ts';
 import { validateWarmFrom, type WarmFrom } from './warm-start.ts';
 import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, copyFileSync, readdirSync, statSync, lstatSync, readlinkSync, symlinkSync } from 'node:fs';
 import { join, resolve, dirname, isAbsolute, sep } from 'node:path';
@@ -196,10 +197,8 @@ export function validateIsolationSetup(setup: unknown): void {
  * undefined when the file is absent, unreadable or carries no such key. The
  * contract field, when present, takes precedence over this. */
 export function configuredIsolationSetup(cwd: string): unknown {
- try {
-  const j = JSON.parse(readFileSync(join(cwd, 'delivery.config.json'), 'utf8'));
-  return j?.isolationSetup;
- } catch { return undefined; }
+ // #311: the layered config (delivery.local.json over delivery.config.json).
+ return readProjectConfig(cwd).config.isolationSetup;
 }
 
 export type IsolationSetupStep = { kind: 'link' | 'copy' | 'command'; target: string; ok: boolean; output?: string; error?: string };

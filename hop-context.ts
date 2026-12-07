@@ -25,7 +25,7 @@ export function projectRoot(start:string):string {
  const origin=resolve(start);
  let dir=origin;
  while (true) {
-  const hasDelivery=existsSync(join(dir,'.delivery'))||existsSync(join(dir,'delivery.config.json'));
+  const hasDelivery=existsSync(join(dir,'.delivery'))||existsSync(join(dir,'delivery.config.json'))||existsSync(join(dir,'delivery.local.json'));
   // The starting directory may itself be a checkout. Above it, only a project
   // marker (not an unrelated parent's .git) may claim the tree.
   if (hasDelivery||(dir===origin&&existsSync(join(dir,'.git')))) return dir;
