@@ -24,19 +24,13 @@
 
 import fs from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { analyze, errorCounts, type AnalysisInput } from './matrix-analyze.ts';
-import {
-  CROSSMATRIX_WRITE_SCHEMA_VERSION,
-  requestIdFor,
-  serverErrorDetail,
-  syncDimensions,
-  type SyncDimensionsResult,
-} from './matrix-sync.ts';
 import type { MatrixDimension } from './matrix.ts';
-import type { QcFinding, QcLink } from './link-qc.ts';
-import { callHop, loadHop, type CallOutcome } from './tools/tools.ts';
+import type { QcFinding } from './link-qc.ts';
+import type { callHop, loadHop } from './tools/tools.ts';
 import { createProjectJevClassifier, type GateClassifier } from './worker.ts';
 import { systemClock, type Clock } from './clock.ts';
+import { adrCheck, adrSync, loadAllRecords, renderAdrCheckMarkdown } from './adr-crossmatrix.ts';
+import { parseRuleBlock, parseRuleList, type ParsedRuleIssue } from './adr-rules.ts';
 
 const ADR_ID_PATTERN = /^ADR-(\d+)[a-z]?$/;
 const VALID_STATUSES = new Set<AdrStatus>(['proposed', 'accepted', 'superseded', 'deprecated']);
@@ -256,7 +250,7 @@ export const ADR_USAGE = [
 // Front matter parsing (small YAML subset, no dependency)
 // ---------------------------------------------------------------------------
 
-function parseScalar(raw: string): string {
+export function parseScalar(raw: string): string {
   const value = raw.trim();
   if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
     try {
@@ -303,7 +297,7 @@ function parseStrictInlineList(raw: string, key: string): string[] {
 }
 
 /** Split a YAML flow mapping or sequence on its top-level commas. */
-function splitFlowEntries(raw: string): string[] {
+export function splitFlowEntries(raw: string): string[] {
   const inner = raw.trim().replace(/^[{\[]/, '').replace(/[}\]]$/, '');
   const parts: string[] = [];
   let current = '';
@@ -366,302 +360,94 @@ function appliesFieldsOf(data: Record<string, unknown>): AppliesFields {
   };
 }
 
-interface ParsedRuleIssue {
-  ruleId: string;
-  field: string;
-  reason: string;
-}
-
-interface ParsedRules {
-  rules: AdrRule[];
-  issues: ParsedRuleIssue[];
-}
-
-/** A scalar in the rules subset: flow collections stay structured, YAML
- * booleans/null/numbers keep their type so invalid shapes can be rejected. */
-function parseRuleValue(raw: string): unknown {
-  const value = raw.trim();
-  if (value.startsWith('[')) return splitFlowEntries(value).map((entry) => parseRuleValue(entry));
-  if (value.startsWith('{')) {
-    const record: Record<string, unknown> = {};
-    for (const part of splitFlowEntries(value)) {
-      const colon = part.indexOf(':');
-      if (colon === -1) continue;
-      record[part.slice(0, colon).trim()] = parseRuleValue(part.slice(colon + 1));
-    }
-    return record;
-  }
-  if (/^(?:true|false)$/i.test(value)) return value.toLowerCase() === 'true';
-  if (/^(?:null|~)$/i.test(value)) return null;
-  if (/^-?\d+(?:\.\d+)?$/.test(value)) return Number(value);
-  return parseScalar(value);
-}
-
-function ruleKeyValue(line: string): {key: string; value: string} | null {
-  const colon = line.indexOf(':');
-  return colon === -1 ? null : {key: line.slice(0, colon).trim(), value: line.slice(colon + 1).trim()};
-}
-
-function ruleChildValue(rule: Record<string, unknown>, key: 'examples' | 'checks', value: string): void {
-  if (value !== '') {
-    rule[key] = parseRuleValue(value);
-    return;
-  }
-  rule[key] = key === 'checks' ? [] : {};
-}
-
-/** Parse the indented `rules:` block into raw rule records. */
-function parseRuleBlock(lines: readonly string[]): Record<string, unknown>[] {
-  const rules: Record<string, unknown>[] = [];
-  let current: Record<string, unknown> | null = null;
-  let ruleIndent = 0;
-  let child: 'examples' | 'checks' | null = null;
-  let childIndent = 0;
-  let check: Record<string, unknown> | null = null;
-  let checkChild: 'paths' | null = null;
-  let checkChildIndent = 0;
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    const indent = rawLine.length - rawLine.trimStart().length;
-    if (line.startsWith('-')) {
-      const rest = line.replace(/^-\s*/, '');
-      if (current && child === 'examples' && indent > childIndent) {
-        current.examples = null;
-        child = null;
-        continue;
-      }
-      if (current && child === 'checks' && check && checkChild === 'paths' && indent >= checkChildIndent) {
-        (check.paths as unknown[]).push(parseRuleValue(rest));
-        continue;
-      }
-      if (current && child === 'checks' && indent > childIndent) {
-        check = {};
-        checkChild = null;
-        (current.checks as Record<string, unknown>[]).push(check);
-        const field = ruleKeyValue(rest);
-        if (field) check[field.key] = parseRuleValue(field.value);
-        continue;
-      }
-      current = {};
-      rules.push(current);
-      ruleIndent = indent;
-      child = null;
-      check = null;
-      checkChild = null;
-      const field = ruleKeyValue(rest);
-      if (field) current[field.key] = parseRuleValue(field.value);
-      continue;
-    }
-
-    const field = ruleKeyValue(line);
-    if (!field || !current || indent <= ruleIndent) continue;
-    if (child === 'checks' && check === null && indent > childIndent) {
-      current.checks = null;
-      child = null;
-      continue;
-    }
-    if (child === 'checks' && check && indent > childIndent) {
-      if (field.key === 'paths' && field.value === '') {
-        check.paths = [];
-        checkChild = 'paths';
-        checkChildIndent = indent;
-      } else {
-        checkChild = null;
-        check[field.key] = parseRuleValue(field.value);
-      }
-      continue;
-    }
-    if (child === 'examples' && indent > childIndent) {
-      const examples = current.examples;
-      const record = examples && typeof examples === 'object' && !Array.isArray(examples)
-        ? examples as Record<string, unknown>
-        : {};
-      record[field.key] = parseRuleValue(field.value);
-      current.examples = record;
-      continue;
-    }
-    child = null;
-    check = null;
-    checkChild = null;
-    if (field.key === 'examples' || field.key === 'checks') {
-      ruleChildValue(current, field.key, field.value);
-      if (field.value === '') {
-        child = field.key;
-        childIndent = indent;
-      }
-      continue;
-    }
-    current[field.key] = parseRuleValue(field.value);
-  }
-  return rules;
-}
-
-function ruleText(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function validExamples(value: unknown): value is AdrRuleExamples {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  return ruleText(record.conforms) !== '' && ruleText(record.contradicts) !== '';
-}
-
-function validPaths(value: unknown): value is string[] | undefined {
-  return value === undefined || (Array.isArray(value) && value.every((entry) => typeof entry === 'string' && entry.trim() !== ''));
-}
-
-function validCheck(value: unknown): value is CompiledCheck {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  const kind = record.kind;
-  if (kind === 'forbid_import' || kind === 'require_import') {
-    return ruleText(record.module) !== '' && validPaths(record.paths);
-  }
-  if (kind === 'forbid_pattern' || kind === 'require_pattern') {
-    return ruleText(record.pattern) !== '' && validPaths(record.paths) &&
-      (record.flags === undefined || typeof record.flags === 'string');
-  }
-  if (kind === 'name_pattern') {
-    return ['file', 'function', 'class'].includes(String(record.target)) && ruleText(record.pattern) !== '' &&
-      validPaths(record.paths);
-  }
-  return false;
-}
-
-function normalizedCheck(value: CompiledCheck): CompiledCheck {
-  const paths = value.paths === undefined ? {} : {paths: value.paths.map((entry) => entry.trim())};
-  if (value.kind === 'name_pattern') {
-    return {kind: value.kind, target: value.target, pattern: value.pattern.trim(), ...paths};
-  }
-  if (value.kind === 'forbid_pattern' || value.kind === 'require_pattern') {
-    const flags = value.flags === undefined ? {} : {flags: value.flags};
-    return {kind: value.kind, pattern: value.pattern.trim(), ...flags, ...paths};
-  }
-  return {kind: value.kind, module: value.module.trim(), ...paths};
-}
-
-function ruleIssues(record: Record<string, unknown>, index: number): ParsedRuleIssue[] {
-  const issues: ParsedRuleIssue[] = [];
-  const id = String(record.id ?? '').trim() || `R${index + 1}`;
-  if ('examples' in record && !validExamples(record.examples)) {
-    issues.push({ruleId: id, field: 'examples', reason: 'expected conforms and contradicts strings'});
-  }
-  if ('checks' in record && (!Array.isArray(record.checks) || !record.checks.every(validCheck))) {
-    issues.push({ruleId: id, field: 'checks', reason: 'expected a list of known checks'});
-  }
-  if ('complete' in record && typeof record.complete !== 'boolean') {
-    issues.push({ruleId: id, field: 'complete', reason: 'expected true or false'});
-  }
-  return issues;
-}
-
-/** Turn raw rule records into AdrRules; invalid fields are dropped and reported. */
-function parseRuleList(records: readonly Record<string, unknown>[]): ParsedRules {
-  const rules: AdrRule[] = [];
-  const issues: ParsedRuleIssue[] = [];
-  records.forEach((record, index) => {
-    issues.push(...ruleIssues(record, index));
-    const rule: AdrRule = {
-      id: String(record.id ?? '').trim(),
-      text: String(record.text ?? '').trim(),
-    };
-    if (validExamples(record.examples)) rule.examples = {...record.examples};
-    if (Array.isArray(record.checks) && record.checks.every(validCheck)) {
-      rule.checks = record.checks.map(normalizedCheck);
-    }
-    if (typeof record.complete === 'boolean') rule.complete = record.complete;
-    rules.push(rule);
-  });
-  return {rules, issues};
-}
-
 interface FrontMatter {
   data: Record<string, unknown>;
   body: string;
 }
 
+interface FrontMatterState {
+  data: Record<string, unknown>;
+  listKey: string | null;
+  rulesBlock: string[] | null;
+  applies: AppliesFields | null;
+  appliesChild: 'paths' | 'symbols' | null;
+}
+
+/** The value of a top-level `applies_to:` line; an empty value opens a nested block. */
+function appliesValue(state: FrontMatterState, value: string): unknown {
+  if (value.startsWith('{')) return parseAppliesInlineMap(value);
+  if (value.startsWith('[')) return parseStrictInlineList(value, 'applies_to');
+  if (value) return [strictAppliesScalar(value, 'applies_to')];
+  state.applies = { paths: [], symbols: [] };
+  return state.applies;
+}
+
+/** The value of a top-level `supersedes:` line; an empty value opens a list. */
+function supersedesValue(state: FrontMatterState, key: string, value: string): unknown {
+  if (value.startsWith('[')) return parseInlineList(value);
+  if (value) return [parseScalar(value)];
+  state.listKey = key;
+  return [];
+}
+
+function topLevelLine(state: FrontMatterState, line: string): void {
+  if (state.rulesBlock !== null) {
+    state.data.rules = parseRuleBlock(state.rulesBlock);
+    state.rulesBlock = null;
+  }
+  const colon = line.indexOf(':');
+  if (colon === -1) return;
+  const key = line.slice(0, colon).trim();
+  const value = line.slice(colon + 1).trim();
+  state.listKey = null;
+  state.applies = null;
+  state.appliesChild = null;
+  if (key === 'rules') {
+    state.data.rules = [];
+    if (value !== '[]') state.rulesBlock = [];
+  } else if (key === 'applies_to') {
+    state.data.applies_to = appliesValue(state, value);
+  } else if (key === 'supersedes') {
+    state.data[key] = supersedesValue(state, key, value);
+  } else {
+    state.data[key] = parseScalar(value);
+  }
+}
+
+function appliesLine(state: FrontMatterState, applies: AppliesFields, line: string): void {
+  const child = /^(paths|symbols)\s*:\s*(.*)$/.exec(line);
+  if (child) {
+    const name = child[1] as 'paths' | 'symbols';
+    state.appliesChild = name;
+    const value = child[2].trim();
+    const key = `applies_to.${name}`;
+    if (value.startsWith('[')) applies[name].push(...parseStrictInlineList(value, key));
+    else if (value) applies[name].push(strictAppliesScalar(value, key));
+    return;
+  }
+  if (!line.startsWith('-')) return;
+  const name = state.appliesChild ?? 'paths';
+  state.appliesChild = name;
+  applies[name].push(strictAppliesScalar(line.replace(/^-\s*/, ''), `applies_to.${name}`));
+}
+
+function frontMatterLine(state: FrontMatterState, rawLine: string): void {
+  const line = rawLine.trim();
+  if (!line || line.startsWith('#')) return;
+  const indent = rawLine.length - rawLine.trimStart().length;
+  if (indent === 0) topLevelLine(state, line);
+  else if (state.applies) appliesLine(state, state.applies, line);
+  else if (state.rulesBlock !== null) state.rulesBlock.push(rawLine);
+  else if (state.listKey && line.startsWith('-')) (state.data[state.listKey] as string[]).push(parseScalar(line.replace(/^-\s*/, '')));
+}
+
 function parseFrontMatter(markdown: string): FrontMatter {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(markdown);
   if (!match) throw new Error('ADR is missing YAML front matter');
-  const data: Record<string, unknown> = {};
-  let listKey: string | null = null;
-  let rulesBlock: string[] | null = null;
-  let applies: AppliesFields | null = null;
-  let appliesChild: 'paths' | 'symbols' | null = null;
-
-  for (const rawLine of match[1].split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    const indent = rawLine.length - rawLine.trimStart().length;
-
-    if (indent === 0) {
-      if (rulesBlock !== null) {
-        data.rules = parseRuleBlock(rulesBlock);
-        rulesBlock = null;
-      }
-      const colon = line.indexOf(':');
-      if (colon === -1) continue;
-      const key = line.slice(0, colon).trim();
-      const value = line.slice(colon + 1).trim();
-      listKey = null;
-      applies = null;
-      appliesChild = null;
-
-      if (key === 'rules') {
-        data.rules = [];
-        if (value !== '[]') rulesBlock = [];
-      } else if (key === 'applies_to') {
-        if (value.startsWith('{')) data.applies_to = parseAppliesInlineMap(value);
-        else if (value.startsWith('[')) data.applies_to = parseStrictInlineList(value, 'applies_to');
-        else if (value) data.applies_to = [strictAppliesScalar(value, 'applies_to')];
-        else {
-          applies = { paths: [], symbols: [] };
-          data.applies_to = applies;
-        }
-      } else if (key === 'supersedes') {
-        if (value.startsWith('[')) data[key] = parseInlineList(value);
-        else if (value) data[key] = [parseScalar(value)];
-        else {
-          data[key] = [];
-          listKey = key;
-        }
-      } else {
-        data[key] = parseScalar(value);
-      }
-      continue;
-    }
-
-    if (applies) {
-      const child = /^(paths|symbols)\s*:\s*(.*)$/.exec(line);
-      if (child) {
-        appliesChild = child[1] as 'paths' | 'symbols';
-        const value = child[2].trim();
-        const key = `applies_to.${appliesChild}`;
-        if (value.startsWith('[')) applies[appliesChild].push(...parseStrictInlineList(value, key));
-        else if (value) applies[appliesChild].push(strictAppliesScalar(value, key));
-        continue;
-      }
-      if (line.startsWith('-')) {
-        if (appliesChild === null) appliesChild = 'paths';
-        applies[appliesChild].push(strictAppliesScalar(line.replace(/^-\s*/, ''), `applies_to.${appliesChild}`));
-      }
-      continue;
-    }
-
-    if (rulesBlock !== null) {
-      rulesBlock.push(rawLine);
-      continue;
-    }
-
-    if (listKey && line.startsWith('-')) {
-      (data[listKey] as string[]).push(parseScalar(line.replace(/^-\s*/, '')));
-    }
-  }
-
-  if (rulesBlock !== null) data.rules = parseRuleBlock(rulesBlock);
-  return { data, body: markdown.slice(match[0].length) };
+  const state: FrontMatterState = { data: {}, listKey: null, rulesBlock: null, applies: null, appliesChild: null };
+  for (const rawLine of match[1].split(/\r?\n/)) frontMatterLine(state, rawLine);
+  if (state.rulesBlock !== null) state.data.rules = parseRuleBlock(state.rulesBlock);
+  return { data: state.data, body: markdown.slice(match[0].length) };
 }
 
 function bodySection(body: string, heading: string): string {
@@ -891,7 +677,7 @@ export function adrDimension(adrs: Adr[]): MatrixDimension {
 // Scoping
 // ---------------------------------------------------------------------------
 
-function normalizePath(input: string): string {
+export function normalizePath(input: string): string {
   return input.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
 }
 
@@ -943,7 +729,7 @@ export function globToRegExp(glob: string): RegExp {
   return new RegExp(`${source}$`);
 }
 
-function isMemberRef(entry: string): boolean {
+export function isMemberRef(entry: string): boolean {
   const colon = entry.indexOf(':');
   if (colon === -1) return false;
   return MEMBER_PREFIXES.includes(entry.slice(0, colon));
@@ -964,371 +750,6 @@ export function changedFilesFromResult(resultPath: string): string[] {
 }
 
 // ---------------------------------------------------------------------------
-// Crossmatrix read helpers (code-map members)
-// ---------------------------------------------------------------------------
-
-interface CrossmatrixQuery {
-  kind: string;
-  [key: string]: unknown;
-}
-
-function isRecord(value: unknown): value is Record<string, any> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-async function query(call: typeof callHop, hopPath: string, modelId: string, q: CrossmatrixQuery): Promise<unknown> {
-  const outcome = await call(hopPath, 'crossmatrix', {
-    tool: 'crossmatrix.query',
-    arguments: { request: { schemaVersion: CROSSMATRIX_WRITE_SCHEMA_VERSION, modelId, query: q } },
-  });
-  if (!outcome.ok) {
-    const detail = serverErrorDetail(outcome) ?? outcome.error?.message ?? outcome.note ?? 'unknown error';
-    throw new Error(`adr check ${q.kind} failed: ${detail}`);
-  }
-  return outcome.result;
-}
-
-function nextCursorOf(page: unknown): string | undefined {
-  if (!isRecord(page)) return undefined;
-  const next = page.nextCursor;
-  if (next === undefined || next === null || next === '') return undefined;
-  return String(next);
-}
-
-/** Members linked out of `member` to `loc:` code locations, via `trace`. */
-async function loadMemberPaths(
-  call: typeof callHop,
-  hopPath: string,
-  modelId: string,
-  member: string,
-): Promise<string[]> {
-  const paths = new Set<string>();
-  try {
-    let cursor: string | undefined;
-    do {
-      const q: CrossmatrixQuery = { kind: 'trace', member };
-      if (cursor !== undefined) q.cursor = cursor;
-      const page = await query(call, hopPath, modelId, q);
-      const hops = isRecord(page) && Array.isArray(page.hops) ? page.hops : [];
-      for (const hop of hops) {
-        if (!isRecord(hop)) continue;
-        if (hop.direction && hop.direction !== 'out') continue;
-        const endpoint = typeof hop.member === 'string' ? hop.member : '';
-        if (endpoint.startsWith('loc:')) paths.add(endpoint.slice(4));
-      }
-      cursor = nextCursorOf(page);
-    } while (cursor !== undefined);
-  } catch {
-    /* an unresolved member contributes no targets */
-  }
-  return [...paths].sort();
-}
-
-/** All `loc:` code members of the model, linked by any code-map relation. */
-async function loadCodeMembers(call: typeof callHop, hopPath: string, modelId: string): Promise<string[]> {
-  const paths = new Set<string>();
-  let relations: Array<Record<string, unknown>> = [];
-  try {
-    const described = await query(call, hopPath, modelId, { kind: 'describe' });
-    const doc = isRecord(described) && isRecord(described.describe) ? described.describe : {};
-    relations = Array.isArray(doc.relations) ? (doc.relations as Array<Record<string, unknown>>) : [];
-  } catch {
-    return [];
-  }
-  for (const relation of relations) {
-    const relationId = typeof relation.id === 'string' ? relation.id : '';
-    if (!relationId) continue;
-    try {
-      let cursor: string | undefined;
-      do {
-        const q: CrossmatrixQuery = { kind: 'slice', relationId };
-        if (cursor !== undefined) q.cursor = cursor;
-        const page = await query(call, hopPath, modelId, q);
-        const cells = isRecord(page) && Array.isArray(page.cells) ? page.cells : [];
-        for (const cell of cells) {
-          if (!isRecord(cell)) continue;
-          for (const endpoint of [cell.from, cell.to]) {
-            if (typeof endpoint === 'string' && endpoint.startsWith('loc:')) paths.add(endpoint.slice(4));
-          }
-        }
-        cursor = nextCursorOf(page);
-      } while (cursor !== undefined);
-    } catch {
-      /* a relation that does not support slice contributes nothing */
-    }
-  }
-  return [...paths].sort();
-}
-
-// ---------------------------------------------------------------------------
-// adr check
-// ---------------------------------------------------------------------------
-
-function toLink(pair: AdrCheckPair): QcLink {
-  return {
-    from: `adr:${pair.adrId}/${pair.ruleId}`,
-    to: `loc:${pair.target}`,
-    relation: 'adr-conformance',
-    observation: pair.optionId ?? 'unknown',
-    confidence: pair.confidence,
-    rationale: `Jev judged ${pair.ruleId} on ${pair.target}`,
-    excerpts: [pair.rule],
-    observedAt: null,
-  };
-}
-
-function makeFinding(kind: QcFinding['kind'], action: QcFinding['suggestedAction'], pair: AdrCheckPair, reason: string): QcFinding {
-  const entry: QcFinding = { id: '', kind, link: toLink(pair), reason, suggestedAction: action };
-  if (pair.probability !== null) entry.probability = pair.probability;
-  return entry;
-}
-
-/**
- * Read one ADR folder without requiring front matter in every file. The two
- * imports are dynamic so `adr.ts` and `adr-foreign.ts` never depend on each
- * other's exports at module initialisation.
- */
-async function loadAllRecords(dir: string, filePattern?: string): Promise<Adr[]> {
-  const [{loadAllAdrs}, {detectFilePattern}] = await Promise.all([
-    import('./adr-foreign.ts'),
-    import('./adr-config.ts'),
-  ]);
-  const pattern = filePattern ?? detectFilePattern(dir);
-  return loadAllAdrs(dir, pattern === undefined ? undefined : {filePattern: pattern});
-}
-
-/**
- * Score every scoped (rule, code member) pair and turn contradictions and
- * low-confidence cells into review-queue findings. Nothing is written unless
- * `record` is set.
- */
-export async function adrCheck(options: AdrCheckOptions): Promise<AdrCheckResult> {
-  const call = options.deps?.callHop ?? callHop;
-  const load = options.deps?.loadHop ?? loadHop;
-  const adrs = (await loadAllRecords(options.dir, options.filePattern)).filter((adr) => adr.status === 'accepted');
-
-  let changed: string[] | null = options.changedFiles ? [...options.changedFiles].map(normalizePath) : null;
-  if (!changed && options.resultPath) changed = changedFilesFromResult(options.resultPath);
-
-  const codeMembersCache: { value: string[] | null } = { value: null };
-  const allCodeMembers = async (): Promise<string[]> => {
-    if (codeMembersCache.value) return codeMembersCache.value;
-    if (!options.hopPath || !options.modelId) return [];
-    codeMembersCache.value = await loadCodeMembers(call, options.hopPath, options.modelId);
-    return codeMembersCache.value;
-  };
-
-  const targetsFor = async (adr: Adr): Promise<string[]> => {
-    const targets = new Set<string>();
-    for (const entry of adr.appliesTo) {
-      if (isMemberRef(entry) && !entry.startsWith('loc:')) {
-        if (!options.hopPath || !options.modelId) continue;
-        const resolved = await loadMemberPaths(call, options.hopPath, options.modelId, entry);
-        for (const path of resolved) if (!changed || changed.includes(path)) targets.add(path);
-      } else {
-        const pool = changed ?? (await allCodeMembers());
-        for (const path of pool) if (matchesAppliesTo(entry, path)) targets.add(path);
-      }
-    }
-    return [...targets].sort();
-  };
-
-  const pairs: AdrCheckPair[] = [];
-  for (const adr of adrs) {
-    const targets = await targetsFor(adr);
-    if (targets.length === 0) continue;
-    const criteria = targets.map((target) => ({
-      id: target,
-      label: target,
-      question: `The code location "${target}" — does it conform to this architecture decision rule?`,
-      weight: 1,
-      scale: CONFORMANCE_SCALE.map((option) => ({ ...option })),
-    }));
-    for (const rule of adr.rules) {
-      const input: AnalysisInput = {
-        items: [{ id: `${adr.id}/${rule.id}`, label: rule.text }],
-        criteria,
-      };
-      const result = await analyze({
-        input,
-        classify: options.classify,
-        deps: { callHop: call, loadHop: load },
-      });
-      // #308: a provider error is not an uncertain pair; stop with the counts instead.
-      if (result.errors) {
-        throw new Error(`adr check: ${result.errors.cells} cell${result.errors.cells === 1 ? '' : 's'} for ${adr.id}/${rule.id} have no verdict because the ${result.errors.provider ?? 'Jev'} call failed after retries (${errorCounts(result.errors.byKind)}): ${result.errors.messages[0] ?? ''}`);
-      }
-      for (const cell of result.cells) {
-        pairs.push({
-          adrId: adr.id,
-          ruleId: rule.id,
-          rule: rule.text,
-          target: cell.criterionId,
-          optionId: cell.optionId,
-          probability: cell.probability,
-          confidence: cell.confidence,
-          known: cell.known,
-        });
-      }
-    }
-  }
-
-  const findings: QcFinding[] = [];
-  for (const pair of pairs) {
-    if (pair.optionId === 'contradicts') {
-      findings.push(makeFinding('contradiction', 'investigate', pair, `${pair.adrId}/${pair.ruleId} contradicts ${pair.target}`));
-    } else if (!pair.known) {
-      findings.push(makeFinding('uncertain', 'investigate', pair, `conformance of ${pair.adrId}/${pair.ruleId} to ${pair.target} is uncertain`));
-    }
-  }
-
-  let recorded = 0;
-  if (options.record) {
-    if (!options.hopPath || !options.modelId) throw new Error('adr check --record requires --hop <hop.json> and --model <modelId>');
-    recorded = await recordConformance({
-      adrs,
-      pairs,
-      hopPath: options.hopPath,
-      modelId: options.modelId,
-      deps: { callHop: call, loadHop: load },
-    });
-  }
-
-  return { modelId: options.modelId ?? '', pairs, findings, recorded };
-}
-
-// ---------------------------------------------------------------------------
-// adr sync / record
-// ---------------------------------------------------------------------------
-
-export interface AdrSyncOptions {
-  hopPath: string;
-  modelId: string;
-  dir: string;
-  /** File-name pattern override; detected from the directory when omitted. */
-  filePattern?: string;
-  deps?: AdrDeps;
-}
-
-/** Publish accepted ADR rules as an `adr` dimension. */
-export async function adrSync(options: AdrSyncOptions): Promise<SyncDimensionsResult> {
-  const adrs = await loadAllRecords(options.dir, options.filePattern);
-  return syncDimensions({
-    hopPath: options.hopPath,
-    modelId: options.modelId,
-    dimensions: [adrDimension(adrs)],
-    deps: options.deps,
-  });
-}
-
-interface RecordConformanceOptions {
-  adrs: Adr[];
-  pairs: AdrCheckPair[];
-  hopPath: string;
-  modelId: string;
-  deps?: AdrDeps;
-}
-
-async function sendCommand(
-  call: typeof callHop,
-  hopPath: string,
-  modelId: string,
-  op: Record<string, unknown>,
-  requestId: string,
-): Promise<void> {
-  const request = {
-    schemaVersion: CROSSMATRIX_WRITE_SCHEMA_VERSION,
-    requestId,
-    modelId,
-    actor: { actorType: 'system', persona: 'model_admin' },
-    op,
-  };
-  const outcome: CallOutcome = await call(hopPath, 'crossmatrix', {
-    tool: 'crossmatrix.command',
-    arguments: { request },
-  });
-  if (!outcome.ok) {
-    const detail = serverErrorDetail(outcome) ?? outcome.error?.message ?? outcome.note ?? 'unknown error';
-    throw new Error(`adr conformance ${String(op.kind)} failed: ${detail}`);
-  }
-}
-
-async function recordConformance(options: RecordConformanceOptions): Promise<number> {
-  const call = options.deps?.callHop ?? callHop;
-  await syncDimensions({
-    hopPath: options.hopPath,
-    modelId: options.modelId,
-    dimensions: [adrDimension(options.adrs)],
-    deps: options.deps,
-  });
-
-  const levels = CONFORMANCE_SCALE.map((option) => ({ id: option.id, label: option.label }));
-  const version = levels.map((entry) => entry.id).join(',');
-  await sendCommand(
-    call,
-    options.hopPath,
-    options.modelId,
-    { kind: 'scale.declare', scale: { id: 'adr-conformance', mode: 'categorical', levels } },
-    requestIdFor(options.modelId, 'scale.declare', 'adr-conformance', version),
-  );
-  await sendCommand(
-    call,
-    options.hopPath,
-    options.modelId,
-    { kind: 'relation.declare', relationId: 'adr-conformance', from: 'adr', to: 'code', relationType: 'conforms', scale: 'adr-conformance', coveragePolicy: 'none' },
-    requestIdFor(options.modelId, 'relation.declare', 'adr-conformance', 'adr|code|conforms'),
-  );
-
-  let recorded = 0;
-  for (const pair of options.pairs) {
-    if (pair.optionId === null) continue;
-    const from = `adr:${pair.adrId}/${pair.ruleId}`;
-    const to = `loc:${pair.target}`;
-    const content = `${from}|${to}|${pair.optionId}|${pair.probability}`;
-    await sendCommand(
-      call,
-      options.hopPath,
-      options.modelId,
-      {
-        kind: 'observe',
-        relationId: 'adr-conformance',
-        from,
-        to,
-        observation: pair.optionId,
-        provenanceClass: 'jev',
-        confidence: pair.confidence ?? 'low',
-        evidence: [
-          {
-            sourceRef: { system: 'junior', sourceType: 'adr', sourceRef: from, locator: pair.target },
-            locator: pair.target,
-            excerpt: pair.rule,
-          },
-        ],
-        rationale: `Jev judged ${pair.ruleId} on ${pair.target} with probability ${pair.probability}`,
-      },
-      requestIdFor(options.modelId, 'observe', 'adr-conformance', content),
-    );
-    recorded += 1;
-  }
-  return recorded;
-}
-
-// ---------------------------------------------------------------------------
-// Markdown
-// ---------------------------------------------------------------------------
-
-export function renderAdrCheckMarkdown(result: AdrCheckResult): string {
-  const lines = ['# ADR conformance', '', `| ADR | Rule | Target | Verdict | Confidence |`, '| --- | --- | --- | --- | --- |'];
-  for (const pair of result.pairs) {
-    lines.push(`| ${pair.adrId} | ${pair.ruleId} | ${pair.target} | ${pair.optionId ?? 'unknown'} | ${pair.confidence ?? 'n/a'} |`);
-  }
-  lines.push('', '## Review', '');
-  if (result.findings.length === 0) lines.push('_No findings._');
-  else for (const entry of result.findings) lines.push(`- ${entry.kind}: ${entry.reason}`);
-  return `${lines.join('\n')}\n`;
-}
-
-// ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
 
@@ -1336,7 +757,7 @@ function defaultAdrDir(): string {
   return join(process.cwd(), 'docs', 'adr');
 }
 
-function message(err: unknown): string {
+export function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
@@ -1503,3 +924,5 @@ export async function runAdr(argv: string[], options: RunAdrOptions = {}): Promi
     return 1;
   }
 }
+
+export { adrCheck, adrSync, renderAdrCheckMarkdown, type AdrSyncOptions } from './adr-crossmatrix.ts';
