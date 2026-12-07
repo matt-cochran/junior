@@ -7,7 +7,87 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+0.24.0 includes everything planned for 0.23.0, which was never released on its own,
+together with the ADR check redesign in ADR 0019.
+
 ### Added
+
+- ADR check calibration (ADR 0019). A rule can carry `examples` (`conforms`
+  and `contradicts`). Before any subject is judged, the judge sees both
+  examples. A rule whose examples it cannot tell apart is reported under "Not
+  checkable as written" and is not judged. It never blocks and never makes the
+  run inconclusive, while every other rule still gets a verdict. `adr lint`
+  warns about accepted rules without examples (`ADR_RULE_NO_EXAMPLES`), and
+  `adr scope --draft` writes example stubs.
+- Compiled rule checks (ADR 0019). A rule can carry deterministic `checks`
+  that run with no model call:
+  - `forbid_import`
+  - `require_import`
+  - `forbid_pattern`
+  - `require_pattern`
+  - `name_pattern`
+
+  Each check can be limited with `paths` globs. A violation is a certain
+  `contradicts` finding with its lines. With `complete: true`, passing checks
+  conform without a judge call.
+- Relevance before conformance (ADR 0019). Each remaining rule/file pair first
+  gets a cheap relevance question, so `uncertain` means an ambiguous case, not
+  an unrelated file. Above `adr.reverseThreshold` pairs (default 400),
+  selection runs per change instead ("which of these decisions does this
+  change touch?"), so a large PR is judged on tens of pairs instead of
+  thousands. The new config keys are `adr.calibrate`, `adr.compiled`,
+  `adr.pairSelection` (`auto|relevance|reverse|off`) and
+  `adr.reverseThreshold`. The report adds `calibration`, `compiled` and
+  `pairSelection`.
+- Layered project config (#311). `delivery.local.json` is a personal,
+  gitignored overlay merged key by key over the committed
+  `delivery.config.json`. Every config reader honours it. `junior doctor`
+  shows which file supplied each value. A fresh `junior init` writes only
+  `delivery.local.json`, so the checkout stays clean for worktree handoffs.
+- `junior adr decide --revoke <id> --by <who> --reason <text>` appends a
+  revocation of a recorded decision (#312).
+- `junior tools call --hop <file>` and `JUNIOR_HOP` select the hop a companion
+  tool reads. Recovery hops are ignored (#305).
+- Concurrent `isolation: none` handoffs with disjoint owned files run
+  together:
+  - the lock covers the owned files;
+  - an overlap refuses and names the file and its holder;
+  - a dead holder's lock is reclaimed;
+  - a refused start leaves no lock or partial run directory (#306).
+- The ADR gate reports why each ADR was skipped (`skippedReasons`), and notes
+  non-accepted ADRs whose scope matches (#313). Each finding carries its
+  check `subject`, line `evidence` and a fixed `rationale` (#310).
+- `applies_to.symbols` scopes an ADR to named symbols, and C# files are split
+  into symbol units (#310).
+
+### Changed
+
+- The ADR rule is the full Decision text of a MADR or Nygard ADR, kept as one
+  rule `D` and capped at 4,000 characters at a sentence boundary. It is no
+  longer the first sentence (#310).
+- Files whose head carries a generator marker are excluded from every ADR
+  check (#310).
+- The NO_DISCRIMINATION ratio counts only applicable cells. `not_applicable`
+  cells no longer dilute it (#310).
+- A generic blocking assumption from the Jev preflight is advisory under
+  `enforce`. Only an assumption that names a contract element (at confidence
+  0.6 or higher) blocks, and the block quotes that element (#307).
+- `adr-cli.ts` is split by subcommand, and functions over the StructureOS limits are shortened.
+
+### Migration
+
+- Non-standing ADR decisions now clear only findings of the same stage, a
+  covered verdict (an `uncertain` override does not clear `contradicts`) and
+  the same check subject or deliverable (#312). A decision recorded before
+  0.24.0 with neither subject nor deliverable no longer clears findings.
+  Re-record it with `junior adr decide`, or make it standing.
+- Personal keys (`provider`, `model`, `pi`, `jev`, `machine`) belong in
+  `delivery.local.json`. Existing `delivery.config.json` files keep working
+  unchanged.
+
+### Provider transport (#308)
+
+#### Added
 
 - Provider capabilities are first-class (#308). Each Jev gateway (`typesafe`,
   `openrouter`) declares its input-token limit, request budget (75% at 3
@@ -48,7 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count, input tokens, cost and ETA at the provider's pacing, replacing the
   advice to narrow the check.
 
-### Fixed
+#### Fixed
 
 - A failed Jev call is never a verdict (#308). `matrix analyze` records a cell
   whose call failed after retries as an `error` cell with the provider message
