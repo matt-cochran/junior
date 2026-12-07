@@ -5,3 +5,4 @@
 - L-CFG: `junior update` pi pin refresh uses configWritePath('pi'); when local exists but pi lives in delivery.config.json the project pin is not refreshed. Refresh whichever file holds pi.
 - isolation.ts configuredIsolationSetup reads delivery.config.json directly and was not assigned (L-LOCK owns the file); migrate it.
 - Final sweep: grep both quote styles for delivery.config.json reads outside tests.
+- L-GATE x adr-cli: slimFinding (compact latest.json, adr-cli.ts / adr-cli-check.ts after L-STRUCT) must keep `subject` (and evidence/rationale) so `adr decide` can record the subject; adr-cli.test.ts "a compacted latest.json slims unscored findings to the decide fields" fails until then.
