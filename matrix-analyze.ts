@@ -796,8 +796,15 @@ function createJudge(runtime: JudgeRuntime): (batch: PlannedCell[], request: Bud
       if (!criterion) continue;
       const answer = result.answers?.[cell.questionId];
       const mapped = mapCell(cell, criterion, answer);
+      // #318: a call that succeeded but left this question without a usable
+      // answer (no answer, an unknown option, no confidence) is an error, never
+      // an unknown cell that a gate would count as uncertain.
+      if (mapped.optionId === null || mapped.probability === null) {
+        recordError(cell, { kind: 'malformed', message: 'the classifier returned no usable answer for this question' });
+        continue;
+      }
       byQuestion.set(cell.questionId, mapped);
-      if (options.cache && mapped.optionId !== null && mapped.probability !== null) {
+      if (options.cache) {
         options.cache.set(cellCacheKey(transport, cell.question), { choice: mapped.optionId, confidence: mapped.probability });
       }
     }

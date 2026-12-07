@@ -531,3 +531,18 @@ test('#308: no request sent by analyze exceeds the provider budget', async () =>
   await analyze({ input: wide, classify });
   assert.ok(sizes.length > 1 && sizes.every((size) => size <= 73_728));
 });
+
+test('#318: a successful call that leaves a question unanswered makes a malformed error cell, not an unknown cell', async () => {
+  const classify: GateClassifier = async () => ({ stopReason: 'stop', answers: {} });
+  const result = await analyze({ input: INPUT, classify, clock: instantClock() });
+  assert.deepEqual(result.errors?.byKind, { malformed: 6 });
+});
+
+test('#318: an answer without a usable choice or confidence makes a malformed error cell', async () => {
+  const classify: GateClassifier = async ({ questions }) => ({
+    stopReason: 'stop',
+    answers: Object.fromEntries(Object.keys(questions).map((id) => [id, { type: 'choice', choice: 'not-an-option' }])),
+  });
+  const result = await analyze({ input: INPUT, classify, clock: instantClock() });
+  assert.deepEqual(result.errors?.byKind, { malformed: 6 });
+});
