@@ -25,7 +25,7 @@ import {
 } from './adr.ts';
 import { loadAllAdrs } from './adr-foreign.ts';
 import { languageMismatch, lexicallyRelevant, mustJudge, type MustJudgeReason } from './adr-retrieval.ts';
-import { countLevels, decomposeSubject, locateSymbols, type JudgeUnit, type UnitLevel } from './adr-units.ts';
+import { countLevels, decomposeSubject, isDesignBackground, locateSymbols, type JudgeUnit, type UnitLevel } from './adr-units.ts';
 import type { ProviderErrorKind } from './gateway.ts';
 import { budgetFor, capabilitiesFor, estimateTokens, type RequestBudget } from './jev-transport.ts';
 import { adrExcludePatterns, excludeMatcher, hasGeneratedHeader, isAdrCheckArtifact, type AdrConfig, type AdrGate } from './adr-config.ts';
@@ -279,6 +279,7 @@ function subjectQuestion(rule: AdrRule, subject: GateSubject, design = false): s
     ...(design ? [
       'Judge the proposed or retained design against the rule.',
       'Historical descriptions, problems, rejected alternatives, and sections marked <!-- adr:descriptive --> are context. Flag a contradiction only if the proposal adopts or leaves the violating behavior in place. When the proposal is missing and the evidence is insufficient, give a low-confidence answer.',
+      'A historical background excerpt is context only. The proposed or retained behavior in the actual section excerpt must support a contradiction.',
       'Apply governing statements from the enclosing section and excerpts when judging a test list. An explicit exception can still contradict the rule.',
     ] : [`Does target "${subject.target}" conform to this architecture decision rule?`]),
   ].join('\n');
@@ -716,6 +717,11 @@ function planRule(adr: Adr, rule: GateRule, adrHash: string, subjects: GateSubje
       failed.push({subject, message: error instanceof Error ? error.message : String(error)});
       continue;
     }
+    // A background excerpt can explain a normative section, but cannot
+    // independently establish that the proposal preserves a violation.
+    if (design && units.some((unit) => !isDesignBackground(unit.designRole))) {
+      units = units.filter((unit) => !isDesignBackground(unit.designRole));
+    }
     const criterionIds = units.map((_, index) => (units.length === 1 ? subject.target : `${subject.target}#${index + 1}`));
     units.forEach((unit, index) => {
       criteria.push({
@@ -768,7 +774,10 @@ async function checkRulePlan(run: GateRun, plan: RulePlan, errors: ErrorTally, l
       if (!cell) return;
       levels[unit.level] += 1;
       const verdict = cell.error ? 'error' : cellVerdict(cell, opts.config);
-      outcomes.push({kind: verdict === null ? 'pass' : verdict, cell, unit});
+      // A design consisting only of background has no normative evidence.
+      // Preserve uncertainty and provider errors for those questions.
+      const kind = isDesignBackground(unit.designRole) && verdict !== 'error' ? 'uncertain' : verdict ?? 'pass';
+      outcomes.push({kind, cell, unit});
     });
     if (outcomes.length === 0) continue;
     const worst = outcomes.reduce((a, b) => (OUTCOME_RANK[b.kind] > OUTCOME_RANK[a.kind] ? b : a));
