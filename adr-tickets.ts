@@ -337,7 +337,7 @@ export async function checkTickets(opts: CheckTicketsOptions): Promise<TicketChe
 }
 
 /** Render one review section per ticket and a final blocked-ticket count. */
-export function renderTicketReport(results: readonly TicketCheckResult[]): string {
+export function renderTicketReport(results: readonly TicketCheckResult[], findingIds?: readonly string[]): string {
   const blocked = results.filter((result) => result.gate.blocked).length;
   const lines = [
     '# ADR ticket check',
@@ -351,7 +351,7 @@ export function renderTicketReport(results: readonly TicketCheckResult[]): strin
       '',
       result.url,
       '',
-      renderGateMarkdown(result.gate),
+      renderGateMarkdown(result.gate, results.length === 1 ? findingIds : undefined),
       '',
     );
   }

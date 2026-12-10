@@ -3,7 +3,7 @@
 // reading each question. Offline; one behavioural assertion per test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadAdrs } from './adr.ts';
@@ -142,4 +142,34 @@ test('a pair the relevance judge answers no is not judged for conformance', asyn
   const root = project(t, '\n  - id: R1\n    text: State lives in one store.');
   const result = await check(root, classifier({relevance: 'no', conformance: 'contradicts'}).classify);
   assert.deepEqual([result.pairSelection?.irrelevant, result.findings.length], [1, 0]);
+});
+
+test('accepted ADR boundary checks catch three source mutations through the gate', async (t) => {
+  const root = project(t, COMPILED_RULE);
+  const cases = [
+    {adrId: 'ADR-0002', ruleId: 'R1', file: 'worker.ts',
+      mutate: (body: string) => `import {spawn} from 'node:child_process';\n${body}`},
+    {adrId: 'ADR-0002', ruleId: 'R2', file: 'worker.ts',
+      mutate: (body: string) => `import {Client} from '@modelcontextprotocol/sdk/client';\n${body}`},
+    {adrId: 'ADR-0016', ruleId: 'R3', file: 'installer.ts',
+      mutate: (body: string) => body.replace('if (isDirectEntry(import.meta.url))', 'if (false)')},
+  ];
+  const adrs = loadAdrs(join(import.meta.dirname, 'docs', 'adr'));
+  for (const {adrId, ruleId, file, mutate} of cases) {
+    const adr = adrs.find((entry) => entry.id === adrId)!;
+    const source = readFileSync(join(import.meta.dirname, file), 'utf8');
+    const mutation = mutate(source);
+    assert.notEqual(mutation, source);
+    const run = (body: string) => runAdrGate({
+      root, stage: 'implementation', config: {...CONFIG, prefilterCells: 1},
+      adrs: [{...adr, rules: adr.rules.filter((rule) => rule.id === ruleId)}],
+      subjects: [{target: file, files: [file], kind: 'diff', text: '+const zzq = 1;'}],
+      classify: classifier({relevance: 'no'}).classify,
+      readSource: (path) => path === file ? body : null,
+    });
+    assert.equal((await run(source)).blocked, false, `${adrId}/${ruleId} clean`);
+    const changed = await run(mutation);
+    assert.deepEqual([changed.blocked, changed.compiled?.contradicts, changed.findings[0]?.probability],
+      [true, 1, 1], `${adrId}/${ruleId} mutation`);
+  }
 });

@@ -1,8 +1,8 @@
 // ADR 0019: prepare the (rule, subject) pairs a gate run judges.
 //
 // Order, after scope, retrieval and the language pre-filter:
-//   1. canary calibration drops every pair of a rule the judge cannot tell apart;
-//   2. compiled checks decide pairs with no model call;
+//   1. compiled checks decide pairs with no model call;
+//   2. canary calibration drops model checks the judge cannot tell apart;
 //   3. pair selection (relevance, or subject-major reverse for big changes) drops
 //      pairs the change does not touch.
 // What is left goes to conformance. The judges here wrap `analyze` with the same
@@ -59,6 +59,7 @@ export interface PreparedRules {
   rules: RuleSubjects[];
   violations: {entry: RuleSubjects; subject: GateSubject; outcome: CompiledViolation}[];
   compiledConforms: number;
+  compiledByRule: Map<string, number>;
   calibration?: CalibrationSummary;
   compiled?: CompiledSummary;
   pairSelection?: PairSelectionSummary;
@@ -89,12 +90,12 @@ const YES_NO = [
 /** Run calibration, compiled checks and pair selection over the planned rules. */
 export async function prepareRules(input: readonly RuleSubjects[], ctx: PrepareContext): Promise<PreparedRules> {
   let rules = input.map((entry) => ({...entry, subjects: [...entry.subjects]}));
-  const prepared: PreparedRules = {rules, violations: [], compiledConforms: 0};
-  if (ctx.classify && ctx.config.calibrate !== false) {
-    prepared.calibration = await calibrate(rules, ctx);
-  }
+  const prepared: PreparedRules = {rules, violations: [], compiledConforms: 0, compiledByRule: new Map()};
   if (ctx.config.compiled !== false && rules.some((entry) => (entry.rule.checks ?? []).length > 0)) {
     prepared.compiled = compile(rules, ctx, prepared);
+  }
+  if (ctx.classify && ctx.config.calibrate !== false) {
+    prepared.calibration = await calibrate(rules, ctx);
   }
   if (ctx.classify && !ctx.selectionOff && (ctx.config.pairSelection ?? 'auto') !== 'off') {
     prepared.pairSelection = await select(rules, ctx);
@@ -134,6 +135,8 @@ function compile(rules: RuleSubjects[], ctx: PrepareContext, prepared: PreparedR
         summary.undecided += 1;
         return true;
       }
+      const ruleKey = `${entry.adr.id}/${entry.rule.id}`;
+      prepared.compiledByRule.set(ruleKey, (prepared.compiledByRule.get(ruleKey) ?? 0) + 1);
       if (outcome.verdict === 'contradicts') {
         summary.contradicts += 1;
         prepared.violations.push({entry, subject, outcome});
@@ -153,7 +156,8 @@ async function select(rules: RuleSubjects[], ctx: PrepareContext): Promise<PairS
     rule: entry.rule,
     subject,
     // File-less subjects already went through the ADR-level relevance filter.
-    forced: entry.forced.has(subject.target) || (subject.files ?? []).length === 0,
+    forced: entry.forced.has(subject.target) || (subject.files ?? []).length === 0
+      || (subject.text?.length ?? 0) > EXCERPT_CHARS,
   })));
   const selection = await selectPairs(pairs, {relevance: relevanceJudge(ctx), reverse: reverseJudge(ctx)}, {
     mode: ctx.config.pairSelection ?? 'auto',

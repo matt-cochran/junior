@@ -225,3 +225,17 @@ test('property: for random large inputs no unit exceeds the budget and every cha
   }
   assert.deepEqual(failures, []);
 });
+
+test('whole-change decomposition keeps a direct relationship alongside each relevant diff unit', () => {
+  const first = diffOf('src/a.ts', 'const a = 0;', 'const a = 1;');
+  const second = diffOf('src/b.ts', 'const b = 0;', 'const b = 1;');
+  const edge = 'src/a.ts imports src/b.ts (cross-tool: a -> b)';
+  const subject: GateSubject = {
+    target: 'change', kind: 'diff', files: ['src/a.ts', 'src/b.ts'],
+    text: [first, second, '', 'Relationships', edge].join('\n'),
+  };
+  const units = decomposeSubject(subject, {fits: fitsUnder(185)});
+  assert.deepEqual(units.filter((unit) => unit.kind === 'diff').map((unit) => [unit.file, unit.text.includes(edge)]),
+    [['src/a.ts', true], ['src/b.ts', true]]);
+  assert.ok(units.every((unit) => unit.text.length <= 185));
+});

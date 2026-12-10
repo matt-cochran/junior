@@ -472,6 +472,19 @@ function coverSymbols(ladder: Ladder, file: FileDiff, source: readonly string[],
   if (remaining.size > 0) hunkUnits(ladder, file, remaining, inside);
 }
 
+/** Keep direct cross-file relationships with the code unit when both fit. */
+function attachRelationships(ladder: Ladder, firstUnit: number, file: string, relationships: readonly string[]): void {
+  const related = relationships.filter((line) =>
+    line.startsWith(`${file} `)
+    || line.includes(` imports ${file} (`)
+    || line.includes(` references ${file} (`));
+  if (related.length === 0) return;
+  const context = `\n\nRelationships\n${related.join('\n')}`;
+  for (const unit of ladder.units.slice(firstUnit)) {
+    if (ladder.options.fits(unit.text + context, unit.kind)) unit.text += context;
+  }
+}
+
 function decomposeFileDiff(ladder: Ladder, file: FileDiff): void {
   if (ladder.options.fits(file.text, 'diff')) {
     push(ladder, { level: 'file', label: file.path, file: file.path, text: file.text, kind: 'diff' });
@@ -543,13 +556,16 @@ export function decomposeSubject(subject: GateSubject, options: DecomposeOptions
   if (subject.kind === 'diff') {
     const { diff, appendix } = splitAppendix(text);
     const files = parseDiff(diff, subject.files?.[0] ?? subject.target);
+    const relationships = appendix.split('\n').slice(1);
     for (const file of files) {
       if (file.hunks.length === 0) {
         // A binary or mode-only change has no lines to judge; keep its header as one unit.
         if (file.text.trim() !== '') decomposeText(ladder, file.path, file.text, 'diff', 'file');
         continue;
       }
+      const firstUnit = ladder.units.length;
       decomposeFileDiff(ladder, file);
+      attachRelationships(ladder, firstUnit, file.path, relationships);
     }
     if (appendix.trim() !== '') decomposeText(ladder, `${subject.target} relationships`, appendix, 'file', 'file');
     return ladder.units;

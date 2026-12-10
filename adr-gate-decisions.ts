@@ -38,6 +38,7 @@ export function recordGateDecision(
     ...(input.standing !== undefined ? {standing: input.standing} : {}),
     ...(input.expires !== undefined ? {expires: input.expires} : {}),
     ...(finding.adrHash ? {adrHash: finding.adrHash} : {}),
+    ...(!input.standing && finding.evidenceHash ? {evidenceHash: finding.evidenceHash} : {}),
   };
   return appendDecision(root, entry);
 }
