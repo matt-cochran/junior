@@ -703,13 +703,17 @@ function planRule(adr: Adr, rule: GateRule, adrHash: string, subjects: GateSubje
   const failed: RulePlan['failed'] = [];
   const criteria: AnalysisCriterion[] = [];
   for (const subject of subjects) {
+    // A whole-change diff already identifies files in its headers. Repeating
+    // the full changed-path array in every unit can exhaust the prompt budget
+    // before any diff evidence is considered. Gate scoping still uses subject.files.
+    const questionFiles = subject.kind === 'diff' && subject.target === 'change' ? undefined : subject.files;
     const shape = {id: `${subject.target}#9999`, label: `${subject.target}${' '.repeat(LABEL_ALLOWANCE)}`, weight: 1, scale: CONFORMANCE_SCALE.map((option) => ({...option}))};
     const allowance = questionAllowance(item, shape, budget);
     const placeholder = `${subject.target}${'x'.repeat(LABEL_ALLOWANCE)}`;
     let units: JudgeUnit[];
     try {
       units = decomposeSubject(subject, {
-        fits: (text, kind) => questionChars(subjectQuestion(rule, {target: placeholder, text, files: subject.files, kind}, design)) <= allowance,
+        fits: (text, kind) => questionChars(subjectQuestion(rule, {target: placeholder, text, files: questionFiles, kind}, design)) <= allowance,
         readSource,
         design,
       });
@@ -730,7 +734,7 @@ function planRule(adr: Adr, rule: GateRule, adrHash: string, subjects: GateSubje
         question: subjectQuestion(rule, {
           target: units.length === 1 ? subject.target : unit.label,
           text: unit.text,
-          ...(subject.files !== undefined ? {files: unit.file !== undefined ? [unit.file] : subject.files} : {}),
+          ...(questionFiles !== undefined ? {files: unit.file !== undefined ? [unit.file] : questionFiles} : {}),
           kind: unit.kind,
         }, design),
         weight: 1,
