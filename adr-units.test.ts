@@ -225,3 +225,52 @@ test('property: for random large inputs no unit exceeds the budget and every cha
   }
   assert.deepEqual(failures, []);
 });
+
+test('whole-change decomposition keeps a direct relationship alongside each relevant diff unit', () => {
+  const first = diffOf('src/a.ts', 'const a = 0;', 'const a = 1;');
+  const second = diffOf('src/b.ts', 'const b = 0;', 'const b = 1;');
+  const edge = 'src/a.ts imports src/b.ts (cross-tool: a -> b)';
+  const subject: GateSubject = {
+    target: 'change', kind: 'diff', files: ['src/a.ts', 'src/b.ts'],
+    text: [first, second, '', 'Relationships', edge].join('\n'),
+  };
+  const units = decomposeSubject(subject, {fits: fitsUnder(185)});
+  assert.deepEqual(units.filter((unit) => unit.kind === 'diff').map((unit) => [unit.file, unit.text.includes(edge)]),
+    [['src/a.ts', true], ['src/b.ts', true]]);
+  assert.ok(units.every((unit) => unit.text.length <= 185));
+});
+
+test('#325: design chunks retain heading roles, relevant proposal excerpts, and inherited test commitments', () => {
+  const padding = Array.from({length: 25}, (_, index) => `Acceptance checklist row ${index} with example data.`).join('\n');
+  const text = [
+    '# Quote design',
+    '## §2 Current state and why it fails',
+    'The frontend decides amount visibility by account type.',
+    '## 3. Proposal',
+    'Adopt the replacement API.',
+    '',
+    'The replacement API decides amount visibility on the server by account type.',
+    '## 10. Test plan',
+    'Every acceptance test carries a JTBD story and an EARS requirement.',
+    '### Quote controls',
+    padding,
+    '## 11. Legacy notes',
+    '<!-- adr:descriptive -->',
+    'Legacy portal behavior for reference.',
+  ].join('\n');
+  const units = decomposeSubject({target: 'design.md', text}, {design: true, fits: fitsUnder(600)});
+  const current = units.find((unit) => unit.symbol === '§2 Current state and why it fails');
+  assert.match(current?.text ?? '', /Role: descriptive/);
+  assert.match(current?.text ?? '', /Proposal excerpt .*replacement API decides amount visibility/);
+  const cases = units.filter((unit) => unit.symbol === 'Quote controls');
+  assert.ok(cases.length > 1);
+  for (const unit of cases) {
+    assert.match(unit.text, /Quote design › 10\. Test plan › Quote controls/);
+    assert.match(unit.text, /Role: test plan/);
+    assert.match(unit.text, /Enclosing section opening: Every acceptance test carries a JTBD story and an EARS requirement/);
+    const excerpt = unit.text.split('Section excerpt:\n')[1];
+    assert.equal(excerpt, text.split('\n').slice(unit.startLine! - 1, unit.endLine!).join('\n'));
+  }
+  assert.match(units.find((unit) => unit.symbol === '11. Legacy notes')?.text ?? '', /Role: descriptive/);
+  assert.ok(units.every((unit) => unit.text.length <= 600));
+});

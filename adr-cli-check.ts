@@ -5,12 +5,14 @@
 // and the compact latest.json. Dispatch and help live in adr-cli.ts.
 // ---------------------------------------------------------------------------
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { adrDiscovery, adrDiscoveryMessage } from './adr.ts';
 import {
   adrExcludePatterns,
   excludeMatcher,
+  isAdrCheckArtifact,
   proposeAdrConfig,
   readAdrConfig,
   type AdrConfig,
@@ -144,7 +146,7 @@ function implementationDiffBase(argv: string[], deps: AdrCliDeps): string {
 
 /** #291: an excluded path is never judged, so it is listed without reading its diff. */
 function subjectFor(root: string, path: string, base: string, isExcluded: (path: string) => boolean): GateSubject {
-  return isExcluded(path) ? {target: path, files: [path]} : implementationSubject(root, path, base);
+  return isExcluded(path) || isAdrCheckArtifact(path) ? {target: path, files: [path]} : implementationSubject(root, path, base);
 }
 
 /** Where an implementation check reads changed files: a --result worktree when it exists, else the project. */
@@ -176,7 +178,7 @@ function implementationSubjects(argv: string[], deps: AdrCliDeps, isExcluded: (p
     .filter(Boolean)) {
     add(path);
   }
-  for (const path of changedPaths(gitOutput(deps, ['status', '--porcelain=v1']))) add(path);
+  for (const path of changedPaths(gitOutput(deps, ['status', '--porcelain=v1', '--untracked-files=all']))) add(path);
 
   const diffBase = implementationDiffBase(argv, deps);
   return paths.map((path) => subjectFor(root, path, diffBase, isExcluded));
@@ -194,17 +196,10 @@ function wholeChangeSubject(argv: string[], deps: AdrCliDeps, isExcluded: (path:
   return buildWholeChangeSubject({root, base: implementationDiffBase(argv, deps), ...git});
 }
 
-function printFindings(markdown: string, ids: readonly string[]): string {
-  let index = 0;
-  return markdown
-    .split('\n')
-    .map((line) => {
-      if (!line.startsWith('|') || line.startsWith('| ---') || line.startsWith('| ADR/rule')) return line;
-      const id = ids[index];
-      index += 1;
-      return id === undefined ? line : `| ${id} ${line.slice(2)}`;
-    })
-    .join('\n');
+function findingId(finding: AdrGateFinding): string {
+  const { stage, subject, deliverable, adrId, adrHash, ruleId, target, verdict, location, evidence, evidenceHash } = finding;
+  const identity = JSON.stringify([stage, subject, deliverable, adrId, adrHash, ruleId, target, verdict, location, evidence, evidenceHash]);
+  return `F-${createHash('sha256').update(identity).digest('hex').slice(0, 24)}`;
 }
 
 function ticketFromDraft(path: string, now: Date): Ticket {
@@ -304,7 +299,7 @@ async function checkTicketStage(
   root: string,
   ready: GateReady,
   classify: GateClassifier,
-): Promise<{gate: AdrGateResult; markdown: string} | number> {
+): Promise<{gate: AdrGateResult; ticketResult?: TicketCheckResult} | number> {
   const out = output(deps);
   const ticketId = valueAfter(argv, '--ticket');
   const draft = valueAfter(argv, '--draft');
@@ -329,7 +324,7 @@ async function checkTicketStage(
     adrs: ready.adrs,
     classify,
   });
-  return {gate: result.gate, markdown: renderTicketReport([result])};
+  return {gate: result.gate, ticketResult: result};
 }
 
 async function checkGateStage(
@@ -339,14 +334,32 @@ async function checkGateStage(
   stage: 'design' | 'implementation',
   ready: GateReady,
   classify: GateClassifier,
-): Promise<{gate: AdrGateResult; markdown: string} | number> {
+): Promise<{gate: AdrGateResult; ticketResult?: TicketCheckResult} | number> {
   let subjects: GateSubject[];
   const exclude = flagSet(argv, '--no-exclude') ? [] : adrExcludePatterns(ready.config);
   const isExcluded = excludeMatcher(exclude);
   if (stage === 'design') {
+    if (flagSet(argv, '--all-files')) return failure(output(deps), '--all-files requires --stage implementation');
     const input = valueAfter(argv, '--input');
     if (!input) return failure(output(deps), 'check --stage design needs --input <file>');
     subjects = [{target: input, text: readFileSync(input, 'utf8')}];
+  } else if (flagSet(argv, '--all-files')) {
+    if (['--base', '--result', '--whole-change'].some((flag) => flagSet(argv, flag))) {
+      return failure(output(deps), '--all-files checks the current tracked files and cannot be combined with --base, --result or --whole-change');
+    }
+    subjects = gitOutput(deps, ['ls-files', '-z', '--cached', '--deduplicate']).split('\0').flatMap((path) => {
+      if (path === '' || isAdrCheckArtifact(path)) return [];
+      if (isExcluded(path)) return [{target: path, files: [path]}];
+      try {
+        if (!lstatSync(join(root, path)).isFile()) return [];
+        const content = readFileSync(join(root, path));
+        if (content.includes(0)) return [];
+        return [{target: path, files: [path], kind: 'file' as const, text: content.toString('utf8')}];
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        throw error;
+      }
+    });
   } else {
     subjects = flagSet(argv, '--whole-change')
       ? [wholeChangeSubject(argv, deps, isExcluded)]
@@ -383,7 +396,7 @@ async function checkGateStage(
     // Answers already received are kept even when the run stops.
     cache?.flush();
   }
-  return {gate, markdown: renderGateMarkdown(gate)};
+  return {gate};
 }
 
 /** #291: a plan of at least this many cells prints its size before judging starts. */
@@ -448,12 +461,13 @@ function progressReporter(deps: AdrCliDeps): (event: GateProgress) => void {
 
 /**
  * #291: the fields an unscored finding keeps in a compact latest.json: enough
- * for `decide F<n>` and a rule-level decide to find and record it, without the
+ * for `decide F-…` and a rule-level decide to find and record it, without the
  * rule text and ledger lookups repeated on every row.
  */
 function slimFinding(finding: {id: string} & AdrGateFinding): Record<string, unknown> {
   return {
     id: finding.id,
+    ...(finding.evidenceHash ? {evidenceHash: finding.evidenceHash} : {}),
     adrId: finding.adrId,
     ruleId: finding.ruleId,
     target: finding.target,
@@ -508,10 +522,10 @@ function reportCheck(
   deps: AdrCliDeps,
   root: string,
   stage: CheckStage,
-  {gate, markdown}: {gate: AdrGateResult; markdown: string},
+  {gate, ticketResult}: {gate: AdrGateResult; ticketResult?: TicketCheckResult},
 ): number {
   const out = output(deps);
-  const findings = gate.findings.map((finding, index) => ({id: `F${index + 1}`, ...finding}));
+  const findings = gate.findings.map((finding) => ({...finding, id: findingId(finding)}));
   const document = {
     stage,
     at: readingDate(deps).toISOString(),
@@ -521,14 +535,21 @@ function reportCheck(
 
   mkdirSync(dirname(latestPath(root)), {recursive: true});
   const compact = compactDocument(document);
-  writeFileSync(latestPath(root), `${JSON.stringify(compact ?? document, null, 2)}\n`);
+  const path = latestPath(root);
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(compact ?? document, null, 2)}\n`);
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, {force: true});
+  }
 
   if (flagSet(argv, '--json')) {
     out(`${JSON.stringify(document, null, 2)}\n`);
-  } else if (stage === 'ticket') {
-    out(`${markdown}\n`);
+  } else if (ticketResult) {
+    out(`${renderTicketReport([ticketResult], findings.map((finding) => finding.id))}\n`);
   } else {
-    out(`${printFindings(markdown, findings.map((finding) => finding.id))}\n`);
+    out(`${renderGateMarkdown(gate, findings.map((finding) => finding.id))}\n`);
   }
 
   if (compact) {

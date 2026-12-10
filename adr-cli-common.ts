@@ -1,5 +1,6 @@
 // Shared argument, output and dependency contracts for the ADR command modules.
 
+import { ADR_REPORT_DIR } from './adr-config.ts';
 import { join } from 'node:path';
 import { systemClock, type Clock } from './clock.ts';
 import type { GateClassifier } from './worker.ts';
@@ -53,11 +54,11 @@ export function readingDate(deps: AdrCliDeps): Date {
 }
 
 export function latestPath(root: string): string {
-  return join(root, '.delivery', 'adr-check', 'latest.json');
+  return join(root, ADR_REPORT_DIR, 'latest.json');
 }
 
 
 /** #308: where the ADR check keeps judgements of unchanged units between runs. */
 export function judgementCachePath(root: string): string {
-  return join(root, '.delivery', 'adr-check', 'judgements.json');
+  return join(root, ADR_REPORT_DIR, 'judgements.json');
 }

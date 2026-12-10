@@ -127,10 +127,10 @@ test('a contradicting design check exits 3', async () => {
   assert.equal(await designCheck(root), 3);
 });
 
-test('a design check stores the first finding as F1', async () => {
+test('a design check stores a content-addressed finding id', async () => {
   const root = seed(test);
   await designCheck(root);
-  assert.equal(latest(root).findings[0].id, 'F1');
+  assert.match(latest(root).findings[0].id, /^F-[a-f0-9]{24}$/);
 });
 
 test('an implementation check reads changed files from fake git', async () => {
@@ -331,7 +331,7 @@ test('a ticket draft check stores a ticket-stage finding', async () => {
 test('decide --override --reason appends one ledger line', async () => {
   const root = seed(test);
   await designCheck(root);
-  await runAdrCli(['decide', 'F1', '--override', '--reason', 'accepted risk'], {
+  await runAdrCli(['decide', latest(root).findings[0].id, '--override', '--reason', 'accepted risk'], {
     cwd: root,
     classify: contradicting(),
     git: fakeGit(),
@@ -343,7 +343,7 @@ test('decide --override --reason appends one ledger line', async () => {
 test('decide --override without --reason exits 1', async () => {
   const root = seed(test);
   await designCheck(root);
-  const status = await runAdrCli(['decide', 'F1', '--override'], {
+  const status = await runAdrCli(['decide', latest(root).findings[0].id, '--override'], {
     cwd: root,
     git: fakeGit(),
     stdout: capture().stdout,
@@ -488,14 +488,14 @@ test('#291: a standing rule-level decision without --expires exits 1', async () 
 test('#291: decide rejects a finding id together with --rule', async () => {
   const root = seed(test);
   await implementationCheck(root, ['src/a.ts']);
-  const {status} = await decide(root, ['F1', '--rule', 'R1', '--revise']);
+  const {status} = await decide(root, [latest(root).findings[0].id, '--rule', 'R1', '--revise']);
   assert.equal(status, 1);
 });
 
 test('#291: per-finding decide --amend --adr still names the amendment ADR', async () => {
   const root = seed(test);
   await implementationCheck(root, ['src/a.ts', 'src/b.ts']);
-  await decide(root, ['F2', '--amend', '--adr', 'ADR-0002']);
+  await decide(root, [latest(root).findings[1].id, '--amend', '--adr', 'ADR-0002']);
   const [entry] = readLedger(root);
   assert.deepEqual([entry?.target, entry?.amendmentAdr], ['src/b.ts', 'ADR-0002']);
 });
@@ -577,7 +577,7 @@ test('#312: a rule-level decision records the check subject and verdict', async 
 test('#312: a per-finding decision records the check subject', async () => {
   const root = seed(test);
   await designCheck(root);
-  await decide(root, ['F1', '--override', '--reason', 'accepted risk']);
+  await decide(root, [latest(root).findings[0].id, '--override', '--reason', 'accepted risk']);
   assert.equal(readLedger(root)[0]?.subject, latest(root).findings[0]?.subject);
 });
 
@@ -1374,11 +1374,12 @@ test('#249: an implementation check with no --base diffs against origin/HEAD on 
 // --- Scaling a large check (issue #291) -------------------------------------
 
 function mostlyUnscored(): GateClassifier {
-  // The first question of each batch gets a low-confidence (scored) answer; the rest get none.
-  return async ({questions}) => {
-    const ids = Object.keys(questions);
-    return {answers: ids.length > 0 ? {[ids[0]]: {type: 'choice', choice: 'conforms', confidence: 0.3}} : {}};
-  };
+  // Exactly six subjects have a usable response, even after retry.
+  return async ({questions}) => ({
+    answers: Object.fromEntries(Object.entries(questions)
+      .filter(([, question]) => /src\/file-(?:0|20|40|60|80|100)\.ts/.test(question.instructions))
+      .map(([id]) => [id, {type: 'choice', choice: 'conforms', confidence: 0.3}])),
+  });
 }
 
 function manyFiles(count: number): string[] {
@@ -1470,8 +1471,10 @@ test('#291: a compact document is less than half the size of the full document f
 test('#291: decide records a ledger line for a slimmed unscored finding of a compacted latest.json', async () => {
   const root = seed(test);
   mkdirSync(join(root, '.delivery', 'adr-check'), {recursive: true});
-  writeFileSync(join(root, '.delivery', 'adr-check', 'latest.json'), JSON.stringify(compactDocument(syntheticDocument(1, 3))));
-  const code = await runAdrCli(['decide', 'F2', '--override', '--reason', 'generated scaffolding'], {cwd: root, git: fakeGit(), stdout: capture().stdout});
+  const document = syntheticDocument(1, 3);
+  document.findings[1]!.id = 'F-000000000000000000000002';
+  writeFileSync(join(root, '.delivery', 'adr-check', 'latest.json'), JSON.stringify(compactDocument(document)));
+  const code = await runAdrCli(['decide', 'F-000000000000000000000002', '--override', '--reason', 'generated scaffolding'], {cwd: root, git: fakeGit(), stdout: capture().stdout});
   const entry = readLedger(root)[0];
   assert.deepEqual(
     {code, adrId: entry?.adrId, ruleId: entry?.ruleId, target: entry?.target, verdict: entry?.verdict, probability: entry?.probability},
@@ -1527,4 +1530,109 @@ test('an implementation check with --whole-change leaves generated files out of 
     stderr: capture().stdout,
   });
   assert.doesNotMatch(recorder.questions(), /generatedMarker/);
+});
+
+test('#324: a visible finding ID identifies its row after uncertain findings are folded up', async (t) => {
+  const root = seed(t);
+  const out = capture();
+  const classify: GateClassifier = async ({questions}) => ({
+    answers: Object.fromEntries(Object.entries(questions).map(([id, question]) => {
+      const hidden = question.instructions.includes('src/a.ts');
+      const relevance = Object.hasOwn(question.criteria ?? {}, 'yes');
+      return [id, {type: 'choice', choice: relevance ? 'yes' : hidden ? 'conforms' : 'contradicts', confidence: relevance || !hidden ? 0.95 : 0.3}];
+    })),
+  });
+  await runAdrCli(['check', '--stage', 'implementation'], {
+    cwd: root, git: fakeGit(['src/a.ts', 'src/b.ts']), classify, stdout: out.stdout, stderr: capture().stdout,
+  });
+  const id = /\| (F-[a-f0-9]+) ADR-0001\/R1 \| src\/b\.ts/.exec(out.text())?.[1];
+  assert.ok(id);
+  assert.equal((await decide(root, [id, '--override', '--reason', 'reviewed B'])).status, 0);
+  assert.equal(readLedger(root)[0]?.target, 'src/b.ts');
+
+  await implementationCheck(root, ['src/c.ts']);
+  assert.equal((await decide(root, [id, '--override', '--reason', 'stale report'])).status, 1);
+  assert.equal(readLedger(root).length, 1);
+});
+
+test('#324: appending the ledger leaves the implementation decision bound', async (t) => {
+  const root = seed(t);
+  await implementationCheck(root, ['src/a.ts']);
+  const before = latest(root).findings[0];
+  assert.equal((await decide(root, [before.id, '--override', '--reason', 'reviewed'])).status, 0);
+  await implementationCheck(root, ['src/a.ts', '.junior/adr-decisions.jsonl']);
+  const after = latest(root).findings[0];
+  assert.deepEqual([after.id, after.subject, after.cleared], [before.id, before.subject, true]);
+});
+
+test('#322/#323: partial answers recover all 120 file verdicts and preserve the terminal violation', async (t) => {
+  const root = seed(t);
+  const classify: GateClassifier = async ({questions}) => ({
+    answers: Object.fromEntries(Object.entries(questions).slice(0, 10).map(([id, question]) => [
+      id, {type: 'choice', confidence: 0.95, choice: Object.hasOwn(question.criteria ?? {}, 'yes')
+        ? 'yes' : question.instructions.includes('src/file-119.ts') ? 'contradicts' : 'conforms'},
+    ])),
+  });
+  const result = await largeCheck(root, {classify}, ['--json']);
+  const {gate} = JSON.parse(result.out);
+  assert.deepEqual([result.code, gate.checked, gate.providerErrors, gate.findings[0]?.target], [3, 120, undefined, 'src/file-119.ts']);
+  assert.deepEqual(gate.coverage[0], {adrId: 'ADR-0001', ruleId: 'R1', scoped: 120, compiled: 0, planned: 120, judged: 120});
+});
+
+test('--all-files supplies clean tracked files to the gate without a Git diff', async (t) => {
+  const {root, git} = gitProject(t);
+  mkdirSync(join(root, 'src'), {recursive: true});
+  writeFileSync(join(root, 'src', 'tracked.ts'), 'export const snapshotEvidence = true;\n');
+  git(['add', '.']);
+  git(['commit', '-qm', 'snapshot']);
+  const recorder = recordingClassifier('contradicts');
+  const status = await runAdrCli(['check', '--stage', 'implementation', '--all-files'], {
+    cwd: root, git, classify: recorder.classify, stdout: capture().stdout, stderr: capture().stdout,
+  });
+  assert.equal(status, 3);
+  assert.match(recorder.questions(), /snapshotEvidence/);
+});
+
+test('#322: whole-change judging reaches a violation beyond the former diff cut-off', async (t) => {
+  const {root, git} = gitProject(t);
+  mkdirSync(join(root, 'src'), {recursive: true});
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const initial = 1;\n');
+  git(['add', '.']);
+  git(['commit', '-qm', 'base']);
+  const base = git(['rev-parse', 'HEAD']).stdout.trim();
+  const lines = Array.from({length: 4000}, (_, index) => `export const padding${index} = ${index};`);
+  writeFileSync(join(root, 'src', 'a.ts'), `${lines.join('\n')}\n`);
+  writeFileSync(join(root, 'src', 'z.ts'), 'export const finalViolation = true;\n');
+  const classify: GateClassifier = async ({questions}) => ({
+    answers: Object.fromEntries(Object.entries(questions).map(([id, question]) => [
+      id, {type: 'choice', confidence: 0.95, choice: Object.hasOwn(question.criteria ?? {}, 'yes')
+        ? 'no' : question.instructions.includes('finalViolation') ? 'contradicts' : 'conforms'},
+    ])),
+  });
+  const code = await runAdrCli(['check', '--stage', 'implementation', '--base', base, '--whole-change'], {
+    cwd: root, git, classify, stdout: capture().stdout, stderr: capture().stdout,
+  });
+  const {gate, findings} = latest(root);
+  assert.deepEqual([code, gate.units.decomposedPairs, findings[0]?.location?.file], [3, 1, 'src/z.ts']);
+});
+
+test('#324: changing the checked evidence invalidates a finding-level override', async (t) => {
+  const {root, git} = gitProject(t);
+  mkdirSync(join(root, 'src'), {recursive: true});
+  const path = join(root, 'src', 'a.ts');
+  writeFileSync(path, 'export const initial = 1;\n');
+  git(['add', '.']);
+  git(['commit', '-qm', 'base']);
+  const base = git(['rev-parse', 'HEAD']).stdout.trim();
+  const run = () => runAdrCli(['check', '--stage', 'implementation', '--base', base], {
+    cwd: root, git, classify: recordingClassifier('contradicts').classify, stdout: capture().stdout, stderr: capture().stdout,
+  });
+  writeFileSync(path, 'export const initial = 2;\n');
+  assert.equal(await run(), 3);
+  const original = latest(root).findings[0];
+  assert.equal((await decide(root, [original.id, '--override', '--reason', 'reviewed value 2'])).status, 0);
+  assert.equal(await run(), 0);
+  writeFileSync(path, 'export const initial = 3;\n');
+  assert.equal(await run(), 3);
+  assert.notEqual(latest(root).findings[0].id, original.id);
 });

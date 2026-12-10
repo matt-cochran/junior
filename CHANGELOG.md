@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-10
+
+### Added
+
+- `adr check --stage implementation --all-files` checks tracked files even
+  when they have no changes. The check reports per-rule scope and verdict
+  coverage for CI.
+- The ADR checks for this repository now include deterministic checks for
+  worker imports and the required entry blocks in two CLI facades.
+
+### Fixed
+
+- Split design checks carry section roles, enclosing commitments, and relevant
+  proposal excerpts. Historical problems and rejected alternatives are reviewed
+  in the context of the proposed design, and findings point to the actual
+  excerpt range (#325).
+- Whole-change ADR checks retain the full diff for request-budgeted
+  decomposition. Direct cross-file relationships accompany the relevant
+  diff units when they fit. A partially answered Jev batch retries only
+  its unanswered questions (#322, #323).
+- Cited design ADRs go directly to conformance checking. Unanswered
+  questions produce explicit provider errors, and a regression covers
+  cited rules beyond position 43 (#318).
+- Finding IDs bind to the reviewed rule, target, and evidence. Rerun an
+  old report to replace positional IDs such as `F1`. Changes to the ledger
+  and generated ADR reports leave the decision scope intact, while new
+  evidence requires a new finding-level override (#324).
+- Compiled rules run before Jev calibration and are retained by lexical
+  selection. Long diffs cannot be ruled irrelevant from a truncated excerpt.
+
+
 ## [0.24.1] - 2026-12-07
 
 ### Fixed

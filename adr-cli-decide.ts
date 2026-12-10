@@ -21,7 +21,7 @@ export async function runDecide(argv: string[], deps: AdrCliDeps): Promise<numbe
   const id = argv.find((arg) => !arg.startsWith('--') && !argv[argv.indexOf(arg) - 1]?.startsWith('--'));
   const ruleLevel = !id && (flagSet(argv, '--adr') || flagSet(argv, '--rule'));
   if (!id && !ruleLevel) {
-    return failure(out, 'decide needs a finding id such as F1, or --adr <ADR-id> [--rule <rule-id>] for every finding of an ADR rule');
+    return failure(out, 'decide needs a finding id from the current check, or --adr <ADR-id> [--rule <rule-id>] for every finding of an ADR rule');
   }
   if (id && flagSet(argv, '--rule')) return failure(out, 'decide takes a finding id or --adr/--rule, not both');
 
@@ -34,10 +34,14 @@ export async function runDecide(argv: string[], deps: AdrCliDeps): Promise<numbe
   const reason = valueAfter(argv, '--reason');
   if (override && reason === undefined) return failure(out, 'an override needs --reason');
 
-  if (ruleLevel) return runRuleDecide(argv, deps, {override, amend, reason});
+  if (!id) return runRuleDecide(argv, deps, {override, amend, reason});
 
   const amendmentAdr = valueAfter(argv, '--adr');
   if (amend && !amendmentAdr) return failure(out, 'an amendment needs --adr <ADR-NNNN>');
+
+  if (/^F\d+$/.test(id)) {
+    return failure(out, 'positional finding IDs are unsafe after another check; rerun adr check and use its F-… ID');
+  }
 
   let document: any;
   try {
