@@ -216,6 +216,15 @@ when every unit conforms or is not applicable. A finding carries `location` (`le
 `endLine`, `symbol`) and the report shows it as `path:start-end (symbol)`. The result's `units` reports
 the unit count, the decomposed pairs and the count per level.
 
+For design documents, Junior uses the heading hierarchy and roles such as
+`Current state`, `Proposal`, `Rejected alternatives`, and `Test plan`.
+A section can explicitly identify its text as descriptive by placing
+`<!-- adr:descriptive -->` on the first nonblank line under its heading.
+When splitting a design, Junior includes opening commitments from the enclosing
+sections and budgeted excerpts from the proposal where relevant. The judge uses
+that context to evaluate the design's intended behavior. Findings cite the source
+lines of the judged excerpt.
+
 ### Provider limits
 
 Each Jev gateway declares its limits in one place: input tokens per request (TypeSafe `jev-latest`

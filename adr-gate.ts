@@ -259,7 +259,7 @@ function subjectInScope(adr: Adr, subject: GateSubject): boolean {
  * ADR 0018 R10: quote the subject as clearly delimited untrusted data. The
  * classifier is never told to follow text from the subject.
  */
-function subjectQuestion(rule: AdrRule, subject: GateSubject): string {
+function subjectQuestion(rule: AdrRule, subject: GateSubject, design = false): string {
   const data = JSON.stringify({
     target: subject.target,
     ...(subject.text !== undefined ? {text: subject.text} : {}),
@@ -276,7 +276,11 @@ function subjectQuestion(rule: AdrRule, subject: GateSubject): string {
     data,
     'ADR-GATE-SUBJECT>>>',
     '',
-    `Does target "${subject.target}" conform to this architecture decision rule?`,
+    ...(design ? [
+      'Judge the proposed or retained design against the rule.',
+      'Historical descriptions, problems, rejected alternatives, and sections marked <!-- adr:descriptive --> are context. Flag a contradiction only if the proposal adopts or leaves the violating behavior in place. When the proposal is missing and the evidence is insufficient, give a low-confidence answer.',
+      'Apply governing statements from the enclosing section and excerpts when judging a test list. An explicit exception can still contradict the rule.',
+    ] : [`Does target "${subject.target}" conform to this architecture decision rule?`]),
   ].join('\n');
 }
 
@@ -692,7 +696,7 @@ function ruleItem(adr: Adr, rule: GateRule): AnalysisInput['items'][number] {
 }
 
 /** Decompose every subject of one rule into units whose questions fit `budget`. */
-function planRule(adr: Adr, rule: GateRule, adrHash: string, subjects: GateSubject[], budget: RequestBudget, readSource: (path: string) => string | null): RulePlan {
+function planRule(adr: Adr, rule: GateRule, adrHash: string, subjects: GateSubject[], budget: RequestBudget, readSource: (path: string) => string | null, design: boolean): RulePlan {
   const item = ruleItem(adr, rule);
   const bySubject: RulePlan['bySubject'] = [];
   const failed: RulePlan['failed'] = [];
@@ -704,8 +708,9 @@ function planRule(adr: Adr, rule: GateRule, adrHash: string, subjects: GateSubje
     let units: JudgeUnit[];
     try {
       units = decomposeSubject(subject, {
-        fits: (text, kind) => questionChars(subjectQuestion(rule, {target: placeholder, text, files: subject.files, kind})) <= allowance,
+        fits: (text, kind) => questionChars(subjectQuestion(rule, {target: placeholder, text, files: subject.files, kind}, design)) <= allowance,
         readSource,
+        design,
       });
     } catch (error) {
       failed.push({subject, message: error instanceof Error ? error.message : String(error)});
@@ -721,7 +726,7 @@ function planRule(adr: Adr, rule: GateRule, adrHash: string, subjects: GateSubje
           text: unit.text,
           ...(subject.files !== undefined ? {files: unit.file !== undefined ? [unit.file] : subject.files} : {}),
           kind: unit.kind,
-        }),
+        }, design),
         weight: 1,
         scale: CONFORMANCE_SCALE.map((option) => ({...option})),
       });
@@ -1101,7 +1106,7 @@ async function planGate(run: GateRun, adrs: Adr[], gateSubjects: GateSubject[], 
     readSource,
     selectionOff: opts.relevance === false,
   });
-  const plans = prepared.rules.map((entry) => ({plan: planRule(entry.adr, entry.rule, entry.adrHash, entry.subjects, budget, readSource), adrIndex: entry.adrIndex}));
+  const plans = prepared.rules.map((entry) => ({plan: planRule(entry.adr, entry.rule, entry.adrHash, entry.subjects, budget, readSource, opts.stage === 'design'), adrIndex: entry.adrIndex}));
   const languageFiltered = languageDropped.pairs > 0 ? {pairs: languageDropped.pairs, cells: languageDropped.pairs} : null;
   const cells = plans.reduce((total, {plan}) => total + plan.bySubject.length + plan.failed.length, 0);
   const unitCells = plans.reduce((total, {plan}) => total + plan.input.criteria!.length, 0);

@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Split design checks carry section roles, enclosing commitments, and relevant
+  proposal excerpts. Historical problems and rejected alternatives are reviewed
+  in the context of the proposed design, and findings point to the actual
+  excerpt range (#325).
 - Whole-change ADR checks retain the full diff for request-budgeted
   decomposition. Direct cross-file relationships accompany the relevant
   diff units when they fit. A partially answered Jev batch retries only
