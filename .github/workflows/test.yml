@@ -64,6 +64,7 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+      - run: node --test .github/actions/retained-build/retained-build.test.ts
       - run: npm test
 
   # Lightweight, native installed-CLI smoke on six OS/arch targets and both
