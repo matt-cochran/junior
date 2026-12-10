@@ -44,6 +44,7 @@ export interface JudgeUnit {
   symbol?: string;
   text: string;
   kind?: 'diff' | 'file';
+  designRole?: DesignRole;
 }
 
 export interface DecomposeOptions {
@@ -549,7 +550,7 @@ function designRole(heading: string, opening: string, inherited: DesignRole): De
   if (/^(?:current state|problem(?: statement)?|background|existing behavio[u]?r)\b/i.test(title)) return 'descriptive';
   if (/^(?:rejected alternatives?|alternatives? rejected|options? rejected)\b/i.test(title)) return 'rejected alternative';
   if (/^(?:test plan|testing|acceptance tests?)\b/i.test(title)) return 'test plan';
-  if (/^(?:proposal|proposed|decision|solution|implementation plan|rollout)\b/i.test(title)) return 'proposal';
+  if (/^(?:proposal|proposed|(?:design )?decisions?|owner rulings?|future state|solution|implementation plan|rollout)\b/i.test(title)) return 'proposal';
   return inherited;
 }
 
@@ -589,40 +590,47 @@ function designTerms(text: string): Set<string> {
 }
 
 /** Preserve scope and commitments in each oversized design excerpt. */
-function decomposeDesign(ladder: Ladder, text: string): void {
-  const lines = text.split('\n');
-  const sections = designSections(lines, headingSymbols(text));
-  const proposals = sections.filter((section) => section.role === 'proposal').flatMap((section) =>
+export function isDesignBackground(role: JudgeUnit['designRole']): boolean {
+  return role === 'descriptive' || role === 'rejected alternative';
+}
+
+/** Preserve scope and commitments in each oversized design excerpt. */
+function decomposeDesign(ladder: Ladder, lines: string[], sections: DesignSection[]): void {
+  const excerpts = (select: (section: DesignSection) => boolean) => sections.filter(select).flatMap((section) =>
     lines.slice(section.from, section.to).join('\n').split(/\n\s*\n/)
       .map((paragraph) => paragraph.trim().slice(0, 600))
       .filter(Boolean)
       .map((paragraph) => ({paragraph, section: section.path.at(-1), words: designTerms(paragraph)})));
+  const proposals = excerpts((section) => section.role === 'proposal');
+  const background = excerpts((section) => section.role === 'descriptive');
   for (const section of sections) {
     const heading = cutLabel(section.path.join(' › ') || ladder.subject.target, 160);
-    const descriptive = section.role === 'descriptive' || section.role === 'rejected alternative';
+    const descriptive = isDesignBackground(section.role);
     const body = lines.slice(section.from - 1, section.to);
-    const relevant = descriptive ? designTerms(body.join(' ')) : new Set<string>();
-    const proposalContext = descriptive ? proposals.map((proposal) => ({
-      proposal,
-      overlap: [...proposal.words].filter((word) => relevant.has(word)).length,
-    })).sort((a, b) => b.overlap - a.overlap).slice(0, 3) : [];
+    const relevant = designTerms(body.join(' '));
+    const contextCandidates = descriptive ? proposals : background;
+    const related = contextCandidates.map((candidate) => ({
+      candidate,
+      overlap: [...candidate.words].filter((word) => relevant.has(word)).length,
+    })).sort((a, b) => b.overlap - a.overlap);
+    const context = descriptive ? related.slice(0, 3) : related.filter(({overlap}) => overlap >= 2).slice(0, 1);
     const prefix = [
       `Section: ${heading}`,
       `Role: ${section.role}`,
       ...section.inherited.slice(-2).map((opening) => `Enclosing section opening: ${opening}`),
       ...(section.opening ? [`Section opening: ${section.opening}`] : []),
-      ...proposalContext.map(({proposal}) => `Proposal excerpt (${proposal.section}): ${proposal.paragraph}`),
+      ...context.map(({candidate}) => `${descriptive ? 'Proposal' : 'Historical background'} excerpt (${candidate.section}): ${candidate.paragraph}`),
     ];
     const excerpt = 'Section excerpt:';
     // Reserve room for actual evidence when the provider has a small budget.
     const reserve = Math.min(512, body.reduce((max, line) => Math.max(max, Math.min(line.length, 512)), 1));
     while (prefix.length > 2 && !ladder.options.fits([...prefix, excerpt, 'x'.repeat(reserve)].join('\n'), undefined)) prefix.pop();
-    const context = [...prefix, excerpt].join('\n');
+    const contextText = [...prefix, excerpt].join('\n');
     const base = {label: cutLabel(`${ladder.subject.target} › ${heading}`, ladder.subject.target.length + 150),
-      startLine: section.from, endLine: section.to, ...(section.path.length ? {symbol: section.path.at(-1)} : {})};
-    const unitText = [context, ...body].join('\n');
+      startLine: section.from, endLine: section.to, designRole: section.role, ...(section.path.length ? {symbol: section.path.at(-1)} : {})};
+    const unitText = [contextText, ...body].join('\n');
     if (ladder.options.fits(unitText, undefined)) push(ladder, {...base, level: 'symbol', text: unitText});
-    else windows(ladder, base, body, context, undefined, true);
+    else windows(ladder, base, body, contextText, undefined, true);
   }
 }
 
@@ -635,12 +643,17 @@ export function decomposeSubject(subject: GateSubject, options: DecomposeOptions
   const ladder: Ladder = { subject, options, units: [] };
   const text = subject.text ?? '';
   const wholeLevel: UnitLevel = subject.target === 'change' && (subject.files?.length ?? 0) !== 1 ? 'change' : 'file';
-  if (options.fits(text, subject.kind)) {
-    push(ladder, { level: wholeLevel, label: subject.target, ...(subject.files?.length === 1 ? { file: subject.files[0] } : {}), text, kind: subject.kind });
-    return ladder.units;
-  }
+  const fitsWhole = options.fits(text, subject.kind);
   if (options.design) {
-    decomposeDesign(ladder, text);
+    const lines = text.split('\n');
+    const sections = designSections(lines, headingSymbols(text));
+    if (!fitsWhole || sections.some(({role}) => isDesignBackground(role))) {
+      decomposeDesign(ladder, lines, sections);
+      return ladder.units;
+    }
+  }
+  if (fitsWhole) {
+    push(ladder, { level: wholeLevel, label: subject.target, ...(subject.files?.length === 1 ? { file: subject.files[0] } : {}), text, kind: subject.kind });
     return ladder.units;
   }
   const newFile = /^new file (.+)\n/.exec(text);
