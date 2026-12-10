@@ -790,23 +790,34 @@ function createJudge(runtime: JudgeRuntime): (batch: PlannedCell[], request: Bud
       for (const cell of batch) recordError(cell, { kind, message });
       return;
     }
-    counters.questions += batch.length;
+    const missing: PlannedCell[] = [];
     for (const cell of batch) {
       const criterion = criterionOf.get(cell.criterionId);
       if (!criterion) continue;
-      const answer = result.answers?.[cell.questionId];
-      const mapped = mapCell(cell, criterion, answer);
-      // #318: a call that succeeded but left this question without a usable
-      // answer (no answer, an unknown option, no confidence) is an error, never
-      // an unknown cell that a gate would count as uncertain.
+      const mapped = mapCell(cell, criterion, result.answers?.[cell.questionId]);
       if (mapped.optionId === null || mapped.probability === null) {
-        recordError(cell, { kind: 'malformed', message: 'the classifier returned no usable answer for this question' });
+        missing.push(cell);
         continue;
       }
       byQuestion.set(cell.questionId, mapped);
       if (options.cache) {
         options.cache.set(cellCacheKey(transport, cell.question), { choice: mapped.optionId, confidence: mapped.probability });
       }
+    }
+    counters.questions += batch.length - missing.length;
+    // A partially answered request can be an output limit. Retry only the
+    // missing questions. Each retry is smaller, and a wholly unusable
+    // response stops here with explicit errors.
+    if (missing.length > 0 && missing.length < batch.length) {
+      const retry = budgetRequest(batchContext(resolved, missing), transport.budget);
+      if (retry) {
+        await judge(missing, retry);
+        return;
+      }
+    }
+    counters.questions += missing.length;
+    for (const cell of missing) {
+      recordError(cell, { kind: 'malformed', message: 'the classifier returned no usable answer for this question' });
     }
     options.onProgress?.(counters.questions + counters.cached);
   };

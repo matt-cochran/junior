@@ -12,10 +12,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, normalize, relative, sep } from 'node:path';
 import { runSync } from './spawn-sync.ts';
 import type { GateSubject } from './adr-gate.ts';
-import { hasGeneratedHeader } from './adr-config.ts';
-
-/** The whole-change diff is bounded to this many characters, whole hunks first. */
-export const WHOLE_CHANGE_TEXT_LIMIT = 60_000;
+import { hasGeneratedHeader, isAdrCheckArtifact } from './adr-config.ts';
 
 const GIT_DIFF_MAX_BUFFER = 32 * 1024 * 1024;
 const TS_JS_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
@@ -107,7 +104,7 @@ function changedPaths(opts: WholeChangeOptions): {files: string[]; untracked: st
     .filter(Boolean);
   const untracked: string[] = [];
   if (opts.head === undefined) {
-    const status = porcelainPaths(gitOrThrow(opts, ['status', '--porcelain=v1']));
+    const status = porcelainPaths(gitOrThrow(opts, ['status', '--porcelain=v1', '--untracked-files=all']));
     for (const path of [...status.changed, ...status.untracked]) paths.push(path);
     untracked.push(...status.untracked);
   }
@@ -128,47 +125,19 @@ function unifiedDiff(opts: WholeChangeOptions, untracked: readonly string[]): st
   const added: string[] = [];
   for (const path of untracked) {
     const text = readUntracked(opts.root, path);
-    if (text === null) continue;
-    added.push(`new file ${path}\n${text}`);
+    if (text === null || text.includes('\0')) continue;
+    const lines = text.split('\n');
+    if (lines.at(-1) === '') lines.pop();
+    added.push([
+      `diff --git a/${path} b/${path}`,
+      'new file mode 100644',
+      '--- /dev/null',
+      `+++ b/${path}`,
+      ...(lines.length > 0 ? [`@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)] : []),
+    ].join('\n'));
   }
   if (added.length > 0) diff = `${diff}${diff.endsWith('\n') || diff === '' ? '' : '\n'}${added.join('\n')}`;
   return diff;
-}
-
-/** Keep whole diff hunks from the start until the limit, then name the rest. */
-function boundedWholeChangeDiff(diff: string, limit: number): string {
-  if (diff.length <= limit) return diff;
-
-  const marker = (count: number) => `\n[truncated: ${count} more hunks]`;
-  const hunkStart = diff.startsWith('@@ ') ? 0 : diff.indexOf('\n@@ ') + 1;
-  if (hunkStart <= 0) {
-    const tail = marker(1);
-    return `${diff.slice(0, Math.max(0, limit - tail.length))}${tail}`;
-  }
-
-  const header = diff.slice(0, hunkStart);
-  const rest = diff.slice(hunkStart);
-  const starts = [0];
-  let offset = rest.indexOf('\n@@ ');
-  while (offset >= 0) {
-    starts.push(offset + 1);
-    offset = rest.indexOf('\n@@ ', offset + 1);
-  }
-
-  let kept = 0;
-  let body = header;
-  for (let index = 0; index < starts.length; index += 1) {
-    const end = index + 1 < starts.length ? starts[index + 1] : rest.length;
-    const next = header + rest.slice(0, end);
-    const tail = marker(starts.length - index - 1);
-    if (next.length + tail.length > limit) break;
-    body = next;
-    kept = index + 1;
-  }
-
-  const tail = marker(starts.length - kept);
-  if (body.length + tail.length > limit) body = body.slice(0, Math.max(0, limit - tail.length));
-  return `${body}${tail}`;
 }
 
 function toolOf(path: string): string | null {
@@ -380,12 +349,6 @@ export function changeGraph({root, files}: {root: string; files: readonly string
   return lines.length > 0 ? lines.join('\n') : '(none)';
 }
 
-/**
- * Build the one implementation-stage subject for a whole change: every changed
- * path plus the unified diff and its relationship graph. The diff keeps whole
- * hunks and is bounded so the complete subject stays within the 60,000
- * character limit.
- */
 function hasGeneratedFileHeader(root: string, path: string): boolean {
   try {
     return hasGeneratedHeader(readFileSync(join(root, path), 'utf8'));
@@ -394,11 +357,13 @@ function hasGeneratedFileHeader(root: string, path: string): boolean {
   }
 }
 
+/** Keep the whole diff for the gate to decompose against its provider budget. */
 export function buildWholeChangeSubject(opts: WholeChangeOptions): GateSubject {
   const changed = changedPaths(opts);
   const detectGenerated = opts.exclude === undefined || !opts.exclude.disabled;
   const keep = (path: string) =>
-    (opts.exclude === undefined || !opts.exclude(path))
+    !isAdrCheckArtifact(path)
+    && (opts.exclude === undefined || !opts.exclude(path))
     && !(detectGenerated && hasGeneratedFileHeader(opts.root, path));
   const kept = changed.files.filter(keep);
   // Every changed path excluded: keep the list so the gate drops the subject
@@ -406,13 +371,12 @@ export function buildWholeChangeSubject(opts: WholeChangeOptions): GateSubject {
   const files = kept.length === 0 ? changed.files : kept;
   const untracked = changed.untracked.filter(keep);
   const raw = unifiedDiff(opts, untracked);
-  const diff = opts.exclude === undefined ? raw : excludeDiffSections(raw, opts.exclude);
+  const diff = excludeDiffSections(raw, (path) => !keep(path));
   const relationships = `\n\nRelationships\n${changeGraph({root: opts.root, files})}`;
-  const budget = Math.max(0, WHOLE_CHANGE_TEXT_LIMIT - relationships.length);
   return {
     target: 'change',
     kind: 'diff',
     files,
-    text: `${boundedWholeChangeDiff(diff, budget)}${relationships}`,
+    text: `${diff}${relationships}`,
   };
 }

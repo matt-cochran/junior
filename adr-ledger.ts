@@ -52,6 +52,7 @@ export interface AdrDecision {
   standing: boolean;
   supersedes?: string;
   adrHash?: string;
+  evidenceHash?: string;
 }
 
 /** The caller supplies the decision; the ledger owns schemaVersion/id/at. */
@@ -84,6 +85,7 @@ export type AdrDecisionKey = {
   verdict: AdrDecisionVerdict;
   /** #313: the check subject this key belongs to. */
   subject?: string;
+  evidenceHash?: string;
 };
 
 export type AdrDecisionContext = {
@@ -217,6 +219,7 @@ function validate(input: AdrDecisionInput): Omit<AdrDecision, 'id' | 'at'> {
   const amendmentAdr = optionalString(input.amendmentAdr, 'amendmentAdr');
   const supersedes = optionalString(input.supersedes, 'supersedes');
   const adrHash = optionalString(input.adrHash, 'adrHash');
+  const evidenceHash = optionalString(input.evidenceHash, 'evidenceHash');
   if (input.decision === 'revoke') {
     if (supersedes === undefined) {
       throw new Error('a revoke needs supersedes naming the decision it revokes');
@@ -247,6 +250,7 @@ function validate(input: AdrDecisionInput): Omit<AdrDecision, 'id' | 'at'> {
     standing,
     ...(supersedes !== undefined ? {supersedes} : {}),
     ...(adrHash !== undefined ? {adrHash} : {}),
+    ...(evidenceHash !== undefined ? {evidenceHash} : {}),
   };
 }
 
@@ -377,7 +381,10 @@ export function activeDecision(
     if (isSuperseded(entries, index)) continue;
     if (entry.standing) {
       if (!hasLapsed(entry, ctx)) return entry;
-    } else if (entry.stage === key.stage && matchesScope(entry, key)) {
+    } else if (
+      entry.stage === key.stage && matchesScope(entry, key) &&
+      (entry.evidenceHash === undefined || (entry.evidenceHash === key.evidenceHash && entry.adrHash === ctx.adrHash))
+    ) {
       return entry;
     }
   }

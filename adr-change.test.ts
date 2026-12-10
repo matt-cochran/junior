@@ -109,21 +109,17 @@ test('a whole-change subject contains the unified diff of the change', (t) => {
 test('a whole-change subject includes untracked new files as new-file diffs', (t) => {
   const {root, base} = gitProject(t);
   write(root, 'tools/app-a/src/new.ts', 'export const untrackedMarker = true;\n');
-  assert.match(buildWholeChangeSubject({root, base}).text ?? '', /new file tools\/app-a\/src\/new\.ts[\s\S]*untrackedMarker/);
+  assert.match(buildWholeChangeSubject({root, base}).text ?? '', /\+\+\+ b\/tools\/app-a\/src\/new\.ts[\s\S]*untrackedMarker/);
 });
 
-test('a whole-change subject bounds a large diff at the 60,000 character limit', (t) => {
+test('a whole-change subject retains tracked and untracked evidence past 60,000 characters', (t) => {
   const {root, base} = gitProject(t);
   const lines = Array.from({length: 5000}, (_, index) => `export const line${index} = ${index};`);
   write(root, 'tools/app-a/src/index.ts', `${lines.join('\n')}\n`);
-  assert.ok((buildWholeChangeSubject({root, base}).text ?? '').length <= 60_000);
-});
-
-test('a bounded whole-change diff says how many hunks it left out', (t) => {
-  const {root, base} = gitProject(t);
-  const lines = Array.from({length: 5000}, (_, index) => `export const line${index} = ${index};`);
-  write(root, 'tools/app-a/src/index.ts', `${lines.join('\n')}\n`);
-  assert.match(buildWholeChangeSubject({root, base}).text ?? '', /\[truncated: \d+ more hunks\]/);
+  write(root, 'tools/app-a/src/untracked.ts', 'export const finalEvidence = true;\n');
+  const subject = buildWholeChangeSubject({root, base});
+  assert.match(subject.text ?? '', /line4999 = 4999/);
+  assert.match(subject.text ?? '', /\+export const finalEvidence = true/);
 });
 
 test('the relationship graph names each of the three shared-hook imports', (t) => {

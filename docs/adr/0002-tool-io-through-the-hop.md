@@ -10,8 +10,22 @@ applies_to:
 rules:
   - id: R1
     text: A worker performs every upstream tool call through the hop wrapper (`junior tools call`), never by spawning or calling a server directly.
+    checks:
+      - kind: forbid_import
+        module: 'node:child_process'
+        paths: ['worker.ts']
   - id: R2
     text: Direct network and MCP access is confined to the hop implementation in tools/tools.ts.
+    checks:
+      - kind: forbid_import
+        module: '@modelcontextprotocol/*'
+        paths: ['worker.ts']
+      - kind: forbid_import
+        module: 'node:https'
+        paths: ['worker.ts']
+      - kind: forbid_import
+        module: 'node:http'
+        paths: ['worker.ts']
 ---
 
 ## Context

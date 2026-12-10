@@ -95,6 +95,13 @@ ADR itself.
 
 ## The checkpoints
 
+Junior supplies the same gate for every repository. It evaluates compiled rules,
+asks Jev about rules that require interpretation, reports coverage, and records
+reviewer decisions. Each repository supplies its accepted ADRs, scopes, and examples.
+Put dependency-graph checks and contract tests that require project-specific tooling
+in the repository's CI alongside the Junior gate. Use representative known violations,
+including ones that span multiple files, when testing that setup.
+
 | When | Command |
 |---|---|
 | Before accepting a design, plan or brief | `junior adr check --stage design --input <file>` |
@@ -131,7 +138,19 @@ The subject is `change` (kind `diff`), carries every changed path, and sends the
 `Relationships` section. A change too large for one request is judged per file, then per symbol. The relationships list
 cross-tool relative imports, `$ref`s between different tools' OpenAPI or JSON Schema specs, and a module
 imported from two or more tools. Each retrieved ADR is judged once over that subject. Without the flag,
-implementation checks keep the per-file default.
+implementation checks keep the per-file default. Oversized whole-change subjects retain every hunk for
+budgeted decomposition. Units include direct relationships for their file when the combined evidence fits.
+
+For a repository-wide check, run:
+
+```bash
+junior adr check --stage implementation --all-files --no-prefilter --no-relevance --json
+```
+
+This checks current tracked regular files, including files with no changes. Run it against a clean
+checkout for a repeatable snapshot. The JSON `coverage` array lists the scoped, deterministically
+decided, planned, and judged subject counts per rule. A scoped rule with zero compiled or judged
+subjects received no verdict. Inspect the skip, calibration, and provider error details for the reason.
 
 ### Large change sets
 
@@ -196,6 +215,15 @@ The file's verdict is the worst of its units (contradicts, then error, then unce
 when every unit conforms or is not applicable. A finding carries `location` (`level`, `file`, `startLine`,
 `endLine`, `symbol`) and the report shows it as `path:start-end (symbol)`. The result's `units` reports
 the unit count, the decomposed pairs and the count per level.
+
+For design documents, Junior uses the heading hierarchy and roles such as
+`Current state`, `Proposal`, `Rejected alternatives`, and `Test plan`.
+A section can explicitly identify its text as descriptive by placing
+`<!-- adr:descriptive -->` on the first nonblank line under its heading.
+When splitting a design, Junior includes opening commitments from the enclosing
+sections and budgeted excerpts from the proposal where relevant. The judge uses
+that context to evaluate the design's intended behavior. Findings cite the source
+lines of the judged excerpt.
 
 ### Provider limits
 
@@ -269,7 +297,7 @@ block unless you set `flagUncertain: true`.
 
 ### Calibration, compiled checks and pair selection (ADR-0019)
 
-Before any conformance question, a check runs three cheaper stages:
+Before model conformance questions, the gate runs compiled checks first, then calibrates and selects the remaining pairs.
 
 1. **Canary examples.** A rule may carry one example that follows it and one that breaks it:
 
@@ -281,7 +309,9 @@ Before any conformance question, a check runs three cheaper stages:
          conforms: import {x} from './src/x.ts'
          contradicts: import {x} from '../dist/x.js'
        checks:
-         - {kind: forbid_import, module: '../dist/*', paths: ['src/**']}
+         - kind: forbid_import
+           module: '../dist/*'
+           paths: ['src/**']
        complete: true
    ```
 
@@ -340,12 +370,15 @@ an uncertain ratio below the configured threshold, keeps the previous decisive b
 
 ```bash
 junior adr decide <finding> --override --reason "<why this exception is acceptable>"
-junior adr decide <finding> --amend      # Junior drafts an updated ADR (proposed); the finding clears once it is accepted
+junior adr decide <finding> --amend --adr ADR-NNNN  # Clears once the amendment ADR is accepted
 junior adr decide <finding> --revise     # the work goes back to be changed
 ```
 
 Every decision is appended to `.junior/adr-decisions.jsonl`. Commit it so reviewers see each exception
-and its reason. An override covers one deliverable. A decision that is not standing clears only findings
+and its reason. Copy the `F-…` ID from the finding row of the check you reviewed. These IDs bind to
+the rule, target, and reported evidence. Rerun older reports that show positional IDs such as `F1`.
+New finding-level overrides lapse when the checked evidence or ADR changes. The ledger itself does
+not change the implementation subject. An override covers one deliverable. A decision that is not standing clears only findings
 that match it on three counts:
 - the same stage;
 - a verdict it covers (an override of an `uncertain` finding does not clear a later `contradicts`);
