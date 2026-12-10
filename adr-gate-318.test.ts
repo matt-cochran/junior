@@ -87,3 +87,28 @@ test('#318: cited rules past the 43rd rule get scored even when relevance reject
   assert.equal(result.providerErrors, undefined);
   assert.deepEqual(result.findings.map((entry) => [entry.adrId, entry.ruleId]), [['ADR-0053', 'R48']]);
 });
+
+test('#325: historical passages are context and only proposed behavior can produce a contradiction', async (t) => {
+  const root = project(t);
+  const dir = join(root, 'docs', 'adr');
+  const adrs = loadAdrs(dir).slice(0, 1);
+  const checked: string[] = [];
+  const classify: GateClassifier = async ({questions}) => ({
+    answers: Object.fromEntries(Object.entries(questions).map(([id, question]) => {
+      const instruction = question.instructions ?? '';
+      const payload = JSON.parse(/<<<ADR-GATE-SUBJECT\n([^\n]+)/.exec(instruction)![1]!) as {text: string};
+      const excerpt = payload.text.split('Section excerpt:\n').at(-1)!;
+      checked.push(excerpt);
+      const violates = excerpt.includes('BYPASS-THE-STORE') || excerpt.includes('RETAIN-THE-BYPASS');
+      return [id, {type: 'choice', choice: violates ? 'contradicts' : 'conforms', confidence: 0.95}];
+    })),
+  });
+  const check = (proposal: string) => runAdrGate({
+    root, stage: 'design', config: CONFIG, classify, adrs, relevance: false,
+    subjects: [{target: 'design.md', text: `# Design\n## Current state\nBYPASS-THE-STORE\n## Design decisions\n${proposal}`}],
+  });
+  assert.equal((await check('Route all writes through the approved store.')).blocked, false);
+  assert.equal((await check('RETAIN-THE-BYPASS in the new implementation.')).blocked, true);
+  assert.ok(checked.includes('## Design decisions\nRETAIN-THE-BYPASS in the new implementation.'));
+  assert.ok(checked.every((excerpt) => !excerpt.includes('BYPASS-THE-STORE')));
+});

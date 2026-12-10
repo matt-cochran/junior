@@ -222,8 +222,10 @@ A section can explicitly identify its text as descriptive by placing
 `<!-- adr:descriptive -->` on the first nonblank line under its heading.
 When splitting a design, Junior includes opening commitments from the enclosing
 sections and budgeted excerpts from the proposal where relevant. The judge uses
-that context to evaluate the design's intended behavior. Findings cite the source
-lines of the judged excerpt.
+that context to evaluate the design's intended behavior. Historical and rejected
+sections supply context and cannot independently produce contradictions when the
+document contains proposed behavior. Findings cite the source lines of the judged
+excerpt.
 
 ### Provider limits
 
