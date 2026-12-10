@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export interface Evidence {
   schema: number;
@@ -115,7 +116,79 @@ export function mustReuse(eventName: string, event: any, ref: string, repository
   return ref === 'refs/heads/main';
 }
 
-export function main(): void {
+function* recentSuccessfulRuns(prefix: string): Generator<Run> {
+  for (let page = 1; page <= 10; page += 1) {
+    const runs: Run[] = api(`${prefix}?status=success&per_page=100&page=${page}`).workflow_runs;
+    yield* runs;
+    if (runs.length < 100) return;
+  }
+}
+
+function verifyRuns(runs: Iterable<Run>, repository: string, workflow: string, tree: string, runId: number, tmp: string): number | undefined {
+  for (const run of runs) {
+    // A closed PR's run lists no pull_requests; provenance is verified below.
+    if (run.id === runId || run.head_repository?.full_name !== repository
+        || (run.event === 'pull_request'
+          ? run.pull_requests.length > 0 && !run.pull_requests.some(pr => pr.base.ref === 'staging')
+          : run.head_branch !== 'staging')) continue;
+    const name = `retained-build-${workflow}-${run.run_attempt}`;
+    // One unreadable candidate (an artifact that expired after listing, a
+    // malformed evidence file) must not end the search: skip it, say why,
+    // and keep looking for an older run with the same tree.
+    const skip = (why: string) => console.log(`::warning::Skipping candidate run ${run.id}: ${why}`);
+    let artifacts: any[];
+    try { artifacts = api(`repos/${repository}/actions/runs/${run.id}/artifacts?per_page=100`).artifacts; }
+    catch (error) { skip(`cannot list artifacts (${(error as Error).message})`); continue; }
+    if (!artifacts.some((a: any) => a.name === name && !a.expired)) continue;
+    const dir = mkdtempSync(join(tmp, 'retained-source-'));
+    try {
+      let evidence: Evidence;
+      try {
+        text(['gh', 'run', 'download', String(run.id), '--repo', repository, '--name', name, '--dir', dir]);
+        evidence = JSON.parse(readFileSync(join(dir, 'build-result.json'), 'utf8'));
+      } catch (error) { skip(`cannot read evidence (${(error as Error).message})`); continue; }
+      try { validate(evidence, run, repository, workflow, tree); } catch { continue; }
+      if (run.event === 'pull_request') {
+        // An unreadable pulls API must fail loudly, not silently look like "no build".
+        let prs: PullRequest[];
+        try { prs = stagingPrCandidates(evidence, run, repository); } catch (error) {
+          throw new Error(`Cannot read pull requests to verify staging build ${run.id}; the resolve job needs `
+            + `permissions: pull-requests: read (${(error as Error).message})`);
+        }
+        try { verifyStagingPr(evidence, run, repository, prs); } catch { continue; }
+      }
+      // A pull_request build's built_sha is the refs/pull/N/merge commit,
+      // which GitHub may garbage-collect after the PR closes. An unreadable
+      // commit cannot be verified, so skip it; a readable commit whose tree
+      // contradicts the evidence is tampering and still fails loudly.
+      let commit: any;
+      try { commit = api(`repos/${repository}/git/commits/${evidence.built_sha}`); }
+      catch (error) { skip(`built commit ${evidence.built_sha} is unreadable (${(error as Error).message})`); continue; }
+      if (commit.tree.sha !== tree) throw new Error('Build commit tree does not match retained evidence');
+      return run.id;
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  return undefined;
+}
+
+/** Wait for the exact staging push to publish evidence. Terminal runs never trigger repeated searches. */
+export async function waitForStaging(
+  inspect: () => {source?: number; pending: boolean},
+  timeoutMs = 12 * 60_000,
+  intervalMs = 15_000,
+  now = Date.now,
+  sleep: (ms: number) => Promise<unknown> = delay,
+): Promise<number | undefined> {
+  const deadline = now() + timeoutMs;
+  for (;;) {
+    const {source, pending} = inspect();
+    const remaining = deadline - now();
+    if (source !== undefined || !pending || remaining <= 0) return source;
+    await sleep(Math.min(intervalMs, remaining));
+  }
+}
+
+export async function main(): Promise<void> {
   const env = process.env;
   const repository = env.GITHUB_REPOSITORY!;
   const workflow = env.RETAINED_BUILD_WORKFLOW!;
@@ -145,57 +218,41 @@ export function main(): void {
     output('build-required', 'true');
     return;
   }
-  // Include the full tree, including workflow files and lockfiles. A merge commit
-  // changes the commit id even when every source byte is unchanged.
-  for (let page = 1; page <= 10; page++) {
-    const runs: Run[] = api(`repos/${repository}/actions/workflows/${workflow}/runs?status=success&per_page=100&page=${page}`).workflow_runs;
-    for (const run of runs) {
-      // A closed PR's run lists no pull_requests; provenance is verified below.
-      if (run.id === runId || run.head_repository?.full_name !== repository
-          || (run.event === 'pull_request'
-            ? run.pull_requests.length > 0 && !run.pull_requests.some(pr => pr.base.ref === 'staging')
-            : run.head_branch !== 'staging')) continue;
-      const name = `retained-build-${workflow}-${run.run_attempt}`;
-      // One unreadable candidate (an artifact that expired after listing, a
-      // malformed evidence file) must not end the search: skip it, say why,
-      // and keep looking for an older run with the same tree.
-      const skip = (why: string) => console.log(`::warning::Skipping candidate run ${run.id}: ${why}`);
-      let artifacts: any[];
-      try { artifacts = api(`repos/${repository}/actions/runs/${run.id}/artifacts?per_page=100`).artifacts; }
-      catch (error) { skip(`cannot list artifacts (${(error as Error).message})`); continue; }
-      if (!artifacts.some((a: any) => a.name === name && !a.expired)) continue;
-      const dir = mkdtempSync(join(env.RUNNER_TEMP!, 'retained-source-'));
-      try {
-        let evidence: Evidence;
-        try {
-          text(['gh', 'run', 'download', String(run.id), '--repo', repository, '--name', name, '--dir', dir]);
-          evidence = JSON.parse(readFileSync(join(dir, 'build-result.json'), 'utf8'));
-        } catch (error) { skip(`cannot read evidence (${(error as Error).message})`); continue; }
-        try { validate(evidence, run, repository, workflow, tree); } catch { continue; }
-        if (run.event === 'pull_request') {
-          // An unreadable pulls API must fail loudly, not silently look like "no build".
-          let prs: PullRequest[];
-          try { prs = stagingPrCandidates(evidence, run, repository); } catch (error) {
-            throw new Error(`Cannot read pull requests to verify staging build ${run.id}; the resolve job needs `
-              + `permissions: pull-requests: read (${(error as Error).message})`);
-          }
-          try { verifyStagingPr(evidence, run, repository, prs); } catch { continue; }
-        }
-        // A pull_request build's built_sha is the refs/pull/N/merge commit,
-        // which GitHub may garbage-collect after the PR closes. An unreadable
-        // commit cannot be verified, so skip it; a readable commit whose tree
-        // contradicts the evidence is tampering and still fails loudly.
-        let commit: any;
-        try { commit = api(`repos/${repository}/git/commits/${evidence.built_sha}`); }
-        catch (error) { skip(`built commit ${evidence.built_sha} is unreadable (${(error as Error).message})`); continue; }
-        if (commit.tree.sha !== tree) throw new Error('Build commit tree does not match retained evidence');
-        output('build-required', 'false');
-        output('run-id', String(run.id));
-        appendFileSync(env.GITHUB_STEP_SUMMARY!, `Reusing [staging build ${run.id}](https://github.com/${repository}/actions/runs/${run.id}) for tree \`${tree}\`. No compilation.\n`);
-        return;
-      } finally { rmSync(dir, { recursive: true, force: true }); }
-    }
-    if (runs.length < 100) break;
+  const find = (runs: Iterable<Run>) => verifyRuns(runs, repository, workflow, tree, runId, env.RUNNER_TEMP!);
+  const prefix = `repos/${repository}/actions/workflows/${workflow}/runs`;
+  const stagingSha = required
+    ? (env.GITHUB_EVENT_NAME === 'pull_request'
+      ? event.pull_request.head.sha
+      : api(`repos/${repository}/git/ref/heads/staging`).object.sha)
+    : undefined;
+  // A production PR can be validated only by the exact merged tree, even if its
+  // staging head SHA is already known. Never wait for another tree's build.
+  const stagingRunPath = stagingSha && api(`repos/${repository}/git/commits/${stagingSha}`).tree.sha === tree
+    ? `${prefix}?branch=staging&event=push&head_sha=${stagingSha}&per_page=20`
+    : undefined;
+  const matchingRuns = (): Run[] => {
+    if (!stagingRunPath) return [];
+    return (api(stagingRunPath).workflow_runs as Run[]).filter((run) =>
+      run.id !== runId && run.head_branch === 'staging' && run.head_sha === stagingSha
+      && run.event === 'push' && run.head_repository?.full_name === repository);
+  };
+  const successful = (runs: Run[]) => runs.filter((run) => run.status === 'completed' && run.conclusion === 'success');
+  let source = find(successful(matchingRuns())) ?? find(recentSuccessfulRuns(prefix));
+  if (source === undefined && stagingRunPath) {
+    console.log(`Waiting for retained staging evidence for tree ${tree} (staging commit ${stagingSha}).`);
+    source = await waitForStaging(() => {
+      const runs = matchingRuns();
+      return {source: find(successful(runs)), pending: runs.length === 0 || runs.some((run) => run.status !== 'completed')};
+    });
+    // A staging push can itself reuse a staging PR artifact, or the uploaded
+    // artifact can become visible just after its run completes.
+    source ??= find(recentSuccessfulRuns(prefix));
+  }
+  if (source !== undefined) {
+    output('build-required', 'false');
+    output('run-id', String(source));
+    appendFileSync(env.GITHUB_STEP_SUMMARY!, `Reusing [staging build ${source}](https://github.com/${repository}/actions/runs/${source}) for tree \`${tree}\`. No compilation.\n`);
+    return;
   }
   if (!required) {
     output('build-required', 'true');
@@ -204,4 +261,4 @@ export function main(): void {
   throw new Error('No successful retained staging build matches this complete tree. Build and validate staging first; production never rebuilds as a fallback.');
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
