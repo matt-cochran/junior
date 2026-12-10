@@ -1076,3 +1076,22 @@ test('#310.5: the markdown report rolls up uncertain cells outside the 0.4-0.6 b
   });
   assert.match(renderGateMarkdown(result), /\| ADR-0001 \| src\/a\.ts \| 2 \|/);
 });
+
+test('#322: whole-change request sizing does not duplicate hundreds of paths in every unit', async (t) => {
+  const {root, adrs, config} = seed(t);
+  const files = Array.from({length: 382}, (_, i) => `src/module-${i}-${'nested'.repeat(16)}.ts`);
+  const text = files.map((file) => [
+    `diff --git a/${file} b/${file}`, '--- /dev/null', `+++ b/${file}`,
+    '@@ -0,0 +1 @@', '+export const added = true;',
+  ].join('\n')).join('\n');
+  const {classify, calls} = fakeClassifier();
+  classify.maxInputTokens = 2_500;
+  const result = await runAdrGate({
+    root, stage: 'implementation', adrs: [adrs[0]!], config, classify, relevance: false, prefilter: false,
+    subjects: [{target: 'change', files, kind: 'diff', text}],
+  });
+  assert.equal(result.providerErrors, undefined);
+  assert.equal(result.verdicts?.conforms, 1);
+  assert.equal(result.units?.levels.file, files.length);
+  assert.ok(calls.some((questions) => questions.some((question) => question.instructions?.includes(files.at(-1)!))));
+});
