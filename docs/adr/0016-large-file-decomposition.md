@@ -23,6 +23,10 @@ rules:
     text: Moved types are imported and re-exported with `import type` / `export type`. Node strips types without checking them, so a plain import of a type fails at runtime and a dropped type export fails nowhere; review type exports by hand.
   - id: R3
     text: An `isDirectEntry(import.meta.url)` entry block stays in the facade; only `main` may move. setup-*.ts modules stay at the repository root because PACKAGED_SKILL_PATH and resolveJuniorCliPath derive from their own location.
+    checks:
+      - kind: require_pattern
+        pattern: 'if\s*\(isDirectEntry\(import\.meta\.url\)\)'
+        paths: ['installer.ts', 'tools/tools.ts']
   - id: R4
     text: setup.ts, installer.ts and tools/tools.ts form an import cycle (setup -> installer -> tools -> setup via loadDefaults). No new module may call an imported symbol at load time.
   - id: R5

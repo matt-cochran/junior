@@ -13,6 +13,7 @@
 // ---------------------------------------------------------------------------
 
 import fs from 'node:fs';
+import { LEDGER_PATH } from './adr-ledger.ts';
 import { join } from 'node:path';
 import {
   ADR_PREFIX_FILE_PATTERN,
@@ -96,6 +97,12 @@ export const DEFAULT_ADR_EXCLUDE: readonly string[] = [
   '**/*.openapi-generator.*',
   '**/openapi-generated/**',
 ];
+
+export const ADR_REPORT_DIR = '.delivery/adr-check';
+
+export function isAdrCheckArtifact(path: string): boolean {
+  return path === LEDGER_PATH || path === ADR_REPORT_DIR || path.startsWith(`${ADR_REPORT_DIR}/`);
+}
 
 /** The exclude globs a check applies under `config`. */
 export function adrExcludePatterns(config: Pick<AdrConfig, 'exclude' | 'excludeDefaults'>): string[] {

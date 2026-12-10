@@ -64,3 +64,26 @@ test('#318: an ADR the relevance pre-filter drops is reported with that reason',
   const result = await designCheck(project(t), unanswering('no'));
   assert.match(result.skippedReasons?.find((entry) => entry.id === 'ADR-0002')?.reason ?? '', /relevance/);
 });
+
+test('#318: cited rules past the 43rd rule get scored even when relevance rejects other ADRs', async (t) => {
+  const root = project(t);
+  const dir = join(root, 'docs', 'adr');
+  const later = adr('ADR-0053', 'Required request boundary').replace('  - id: R1\n    text: Required request boundary is required.', Array.from({length: 48}, (_, i) =>
+    `  - id: R${i + 1}\n    text: Required request boundary condition ${i + 1}.`).join('\n'));
+  writeFileSync(join(dir, '0053-boundary.md'), later);
+  const design = ['# Design', ...Array.from({length: 640}, () => 'Ordinary design prose.'), 'The design explicitly uses ADR-0053.'].join('\n');
+  const classify: GateClassifier = async ({questions}) => ({
+    stopReason: 'stop',
+    answers: Object.fromEntries(Object.entries(questions).map(([id, question]) => [
+      id, {type: 'choice', confidence: 0.95, choice: Object.hasOwn(question.criteria ?? {}, 'yes')
+        ? 'no' : question.instructions.includes('Rule R48:') ? 'contradicts' : 'conforms'},
+    ])),
+  });
+  const result = await runAdrGate({
+    root, stage: 'design', subjects: [{target: 'design.md', text: design}],
+    config: CONFIG, classify, now: NOW, adrs: loadAdrs(dir),
+  });
+  assert.ok(result.blocked);
+  assert.equal(result.providerErrors, undefined);
+  assert.deepEqual(result.findings.map((entry) => [entry.adrId, entry.ruleId]), [['ADR-0053', 'R48']]);
+});

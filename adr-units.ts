@@ -47,6 +47,8 @@ export interface JudgeUnit {
 }
 
 export interface DecomposeOptions {
+  /** Design documents need section context when split. */
+  design?: boolean;
   /** True when a unit with this text (and kind) fits the request budget. */
   fits: (text: string, kind: 'diff' | 'file' | undefined) => boolean;
   /** Current text of a changed file, or null when deleted or unreadable. */
@@ -403,11 +405,14 @@ function push(ladder: Ladder, unit: Omit<JudgeUnit, 'target'>): void {
 }
 
 /** Split text into units of whole lines that fit; a single line too long becomes fragments. */
-function windows(ladder: Ladder, base: Omit<JudgeUnit, 'target' | 'text' | 'level'>, lines: readonly string[], prefix: string, kind: 'diff' | 'file' | undefined): void {
+function windows(ladder: Ladder, base: Omit<JudgeUnit, 'target' | 'text' | 'level'>, lines: readonly string[], prefix: string, kind: 'diff' | 'file' | undefined, trackLines = false): void {
   const fits = (body: readonly string[]) => ladder.options.fits([prefix, ...body].join('\n'), kind);
   let chunk: string[] = [];
+  let first = base.startLine ?? 1;
+  const span = (length: number) => trackLines ? {startLine: first, endLine: first + length - 1} : {};
   const flush = () => {
-    if (chunk.length > 0) push(ladder, { ...base, level: 'hunk', text: [prefix, ...chunk].join('\n'), kind });
+    if (chunk.length > 0) push(ladder, { ...base, ...span(chunk.length), level: 'hunk', text: [prefix, ...chunk].join('\n'), kind });
+    first += chunk.length;
     chunk = [];
   };
   for (const line of lines) {
@@ -423,10 +428,11 @@ function windows(ladder: Ladder, base: Omit<JudgeUnit, 'target' | 'text' | 'leve
       if (!ladder.options.fits(`${prefix} [line fragment ${part}]\n${rest.slice(0, size)}`, kind)) {
         throw new Error(`ADR subject decomposition: even one character of ${base.label} does not fit the request budget; the rule text alone is too large`);
       }
-      push(ladder, { ...base, level: 'fragment', text: `${prefix} [line fragment ${part}]\n${rest.slice(0, size)}`, kind });
+      push(ladder, { ...base, ...span(1), level: 'fragment', text: `${prefix} [line fragment ${part}]\n${rest.slice(0, size)}`, kind });
       rest = rest.slice(size);
       part += 1;
     }
+    first += 1;
   }
   flush();
 }
@@ -470,6 +476,19 @@ function coverSymbols(ladder: Ladder, file: FileDiff, source: readonly string[],
     for (const line of mine) remaining.delete(line);
   }
   if (remaining.size > 0) hunkUnits(ladder, file, remaining, inside);
+}
+
+/** Keep direct cross-file relationships with the code unit when both fit. */
+function attachRelationships(ladder: Ladder, firstUnit: number, file: string, relationships: readonly string[]): void {
+  const related = relationships.filter((line) =>
+    line.startsWith(`${file} `)
+    || line.includes(` imports ${file} (`)
+    || line.includes(` references ${file} (`));
+  if (related.length === 0) return;
+  const context = `\n\nRelationships\n${related.join('\n')}`;
+  for (const unit of ladder.units.slice(firstUnit)) {
+    if (ladder.options.fits(unit.text + context, unit.kind)) unit.text += context;
+  }
 }
 
 function decomposeFileDiff(ladder: Ladder, file: FileDiff): void {
@@ -522,6 +541,91 @@ function decomposeText(ladder: Ladder, path: string, text: string, kind: 'diff' 
   cover(locateSymbols(path, text), 1, lines.length);
 }
 
+type DesignRole = 'descriptive' | 'rejected alternative' | 'proposal' | 'test plan' | 'unspecified';
+
+function designRole(heading: string, opening: string, inherited: DesignRole): DesignRole {
+  if (/^<!--\s*adr:descriptive\s*-->$/i.test(opening)) return 'descriptive';
+  const title = heading.replace(/^[\s§\d.)-]+/, '');
+  if (/^(?:current state|problem(?: statement)?|background|existing behavio[u]?r)\b/i.test(title)) return 'descriptive';
+  if (/^(?:rejected alternatives?|alternatives? rejected|options? rejected)\b/i.test(title)) return 'rejected alternative';
+  if (/^(?:test plan|testing|acceptance tests?)\b/i.test(title)) return 'test plan';
+  if (/^(?:proposal|proposed|decision|solution|implementation plan|rollout)\b/i.test(title)) return 'proposal';
+  return inherited;
+}
+
+interface DesignSection {
+  path: string[];
+  role: DesignRole;
+  from: number;
+  to: number;
+  opening: string;
+  inherited: string[];
+}
+
+/** A section owns its leading text; children own their own text and inherit the preceding context. */
+function designSections(lines: string[], symbols: SymbolSpan[]): DesignSection[] {
+  const sections: DesignSection[] = [];
+  function visit(nodes: SymbolSpan[], path: string[], role: DesignRole, inherited: string[]) {
+    for (const node of nodes) {
+      const to = (node.children[0]?.start ?? node.end + 1) - 1;
+      const body = lines.slice(node.start, to);
+      const first = body.findIndex((line) => line.trim() !== '');
+      const marker = first >= 0 && /^<!--\s*adr:descriptive\s*-->$/i.test(body[first]!.trim());
+      const opening = body.slice(first < 0 ? body.length : first + Number(marker)).join('\n').trim().split(/\n\s*\n/, 1)[0]!.slice(0, 600);
+      const headingPath = [...path, node.name];
+      const sectionRole = designRole(node.name, marker ? body[first]!.trim() : '', role);
+      sections.push({path: headingPath, role: sectionRole, from: node.start, to, opening, inherited});
+      visit(node.children, headingPath, sectionRole, opening ? [...inherited, opening] : inherited);
+    }
+  }
+  const first = symbols[0]?.start ?? lines.length + 1;
+  if (first > 1) sections.push({path: [], role: 'unspecified', from: 1, to: first - 1, opening: '', inherited: []});
+  visit(symbols, [], 'unspecified', []);
+  return sections;
+}
+
+function designTerms(text: string): Set<string> {
+  return new Set(text.toLowerCase().match(/[a-z][a-z0-9_]{3,}/g) ?? []);
+}
+
+/** Preserve scope and commitments in each oversized design excerpt. */
+function decomposeDesign(ladder: Ladder, text: string): void {
+  const lines = text.split('\n');
+  const sections = designSections(lines, headingSymbols(text));
+  const proposals = sections.filter((section) => section.role === 'proposal').flatMap((section) =>
+    lines.slice(section.from, section.to).join('\n').split(/\n\s*\n/)
+      .map((paragraph) => paragraph.trim().slice(0, 600))
+      .filter(Boolean)
+      .map((paragraph) => ({paragraph, section: section.path.at(-1), words: designTerms(paragraph)})));
+  for (const section of sections) {
+    const heading = cutLabel(section.path.join(' › ') || ladder.subject.target, 160);
+    const descriptive = section.role === 'descriptive' || section.role === 'rejected alternative';
+    const body = lines.slice(section.from - 1, section.to);
+    const relevant = descriptive ? designTerms(body.join(' ')) : new Set<string>();
+    const proposalContext = descriptive ? proposals.map((proposal) => ({
+      proposal,
+      overlap: [...proposal.words].filter((word) => relevant.has(word)).length,
+    })).sort((a, b) => b.overlap - a.overlap).slice(0, 3) : [];
+    const prefix = [
+      `Section: ${heading}`,
+      `Role: ${section.role}`,
+      ...section.inherited.slice(-2).map((opening) => `Enclosing section opening: ${opening}`),
+      ...(section.opening ? [`Section opening: ${section.opening}`] : []),
+      ...proposalContext.map(({proposal}) => `Proposal excerpt (${proposal.section}): ${proposal.paragraph}`),
+    ];
+    const excerpt = 'Section excerpt:';
+    // Reserve room for actual evidence when the provider has a small budget.
+    const reserve = Math.min(512, body.reduce((max, line) => Math.max(max, Math.min(line.length, 512)), 1));
+    while (prefix.length > 2 && !ladder.options.fits([...prefix, excerpt, 'x'.repeat(reserve)].join('\n'), undefined)) prefix.pop();
+    const context = [...prefix, excerpt].join('\n');
+    const base = {label: cutLabel(`${ladder.subject.target} › ${heading}`, ladder.subject.target.length + 150),
+      startLine: section.from, endLine: section.to, ...(section.path.length ? {symbol: section.path.at(-1)} : {})};
+    const unitText = [context, ...body].join('\n');
+    if (ladder.options.fits(unitText, undefined)) push(ladder, {...base, level: 'symbol', text: unitText});
+    else windows(ladder, base, body, context, undefined, true);
+  }
+}
+
 /**
  * Units for one subject, each fitting `options.fits`. A subject that fits
  * whole is one unit with its original text (level `change` for a whole-change
@@ -535,6 +639,10 @@ export function decomposeSubject(subject: GateSubject, options: DecomposeOptions
     push(ladder, { level: wholeLevel, label: subject.target, ...(subject.files?.length === 1 ? { file: subject.files[0] } : {}), text, kind: subject.kind });
     return ladder.units;
   }
+  if (options.design) {
+    decomposeDesign(ladder, text);
+    return ladder.units;
+  }
   const newFile = /^new file (.+)\n/.exec(text);
   if (newFile) {
     decomposeText(ladder, newFile[1]!.trim(), text.slice(newFile[0].length), 'file', 'file');
@@ -543,13 +651,16 @@ export function decomposeSubject(subject: GateSubject, options: DecomposeOptions
   if (subject.kind === 'diff') {
     const { diff, appendix } = splitAppendix(text);
     const files = parseDiff(diff, subject.files?.[0] ?? subject.target);
+    const relationships = appendix.split('\n').slice(1);
     for (const file of files) {
       if (file.hunks.length === 0) {
         // A binary or mode-only change has no lines to judge; keep its header as one unit.
         if (file.text.trim() !== '') decomposeText(ladder, file.path, file.text, 'diff', 'file');
         continue;
       }
+      const firstUnit = ladder.units.length;
       decomposeFileDiff(ladder, file);
+      attachRelationships(ladder, firstUnit, file.path, relationships);
     }
     if (appendix.trim() !== '') decomposeText(ladder, `${subject.target} relationships`, appendix, 'file', 'file');
     return ladder.units;

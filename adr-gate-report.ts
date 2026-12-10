@@ -64,17 +64,18 @@ function calibrationLines(result: AdrGateResult): string[] {
   return lines;
 }
 
-export function renderGateMarkdown(result: AdrGateResult): string {
+export function renderGateMarkdown(result: AdrGateResult, ids?: readonly string[]): string {
   const lines = [
     '| ADR/rule | Target | Verdict | Probability | Lines | Decision |',
     '| --- | --- | --- | --- | --- | --- |',
   ];
-  for (const finding of result.findings) {
+  for (const [index, finding] of result.findings.entries()) {
     // #310.5: only uncertain cells a reviewer can still act on are listed individually.
     if (finding.verdict === 'uncertain' && !uncertainBand(finding.probability)) continue;
+    const id = ids?.[index];
     const span = finding.evidence ? `${finding.evidence.startLine}-${finding.evidence.endLine}` : '';
     lines.push(
-      `| ${cell(`${finding.adrId}/${finding.ruleId}`)} | ${cell(targetWithLocation(finding.target, finding.location))} | ${cell(finding.verdict)} | ${cell(finding.probability)} | ${cell(span)} | ${cell(decisionState(finding))} |`,
+      `| ${id ? `${cell(id)} ` : ''}${cell(`${finding.adrId}/${finding.ruleId}`)} | ${cell(targetWithLocation(finding.target, finding.location))} | ${cell(finding.verdict)} | ${cell(finding.probability)} | ${cell(span)} | ${cell(decisionState(finding))} |`,
     );
   }
   const rollup = uncertainRollup(result.findings);
@@ -108,6 +109,10 @@ export function renderGateMarkdown(result: AdrGateResult): string {
     );
   }
   lines.push(...calibrationLines(result));
+  const unchecked = result.coverage?.filter((entry) => entry.scoped > 0 && entry.compiled + entry.judged === 0) ?? [];
+  if (unchecked.length > 0) {
+    lines.push('', `${unchecked.length} scoped rule(s) received no verdict (${unchecked.slice(0, 10).map((entry) => `${entry.adrId}/${entry.ruleId}`).join(', ')}). See coverage in --json for per-rule counts.`);
+  }
   if (result.units && result.units.decomposedPairs > 0) {
     const levels = Object.entries(result.units.levels).filter(([, count]) => count > 0).map(([level, count]) => `${count} ${level}`).join(', ');
     lines.push('', `Decomposed: ${result.units.decomposedPairs} rule/subject pair${result.units.decomposedPairs === 1 ? ' was' : 's were'} too large for one request and judged in units (${levels}); nothing was truncated.`);
