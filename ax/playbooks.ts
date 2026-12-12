@@ -367,6 +367,7 @@ export interface StepPlan {
   inputs: PlannedInput[];
   unmet: Prerequisite[];
   missingInputs: string[];
+  guidance: { executionAuthorized: false };
 }
 
 export function authorizeOperation(operation: TypedOperation, principal: Principal) {
@@ -383,7 +384,7 @@ export function authorizeOperation(operation: TypedOperation, principal: Princip
 }
 
 function validBinding(type: InputBinding['type'], value: unknown): boolean {
-  if (type === 'secret') return typeof value === 'string' && /^secret:[A-Za-z0-9_.:/-]{1,200}$/.test(value);
+  if (type === 'secret') return typeof value === 'string' && /^(?:secret:|vault:\/\/)[A-Za-z0-9_.:/-]{1,200}$/.test(value);
   if (type === 'json') {
     try { return JSON.stringify(value) !== undefined; } catch { return false; }
   }
@@ -417,12 +418,11 @@ export function planStep(playbook: ExecutablePlaybook, stepId: string, ctx: Plan
   }
   const unexpected = Object.keys(ctx.inputs).filter((key) => !step.operation.bindings.some(({ name }) => name === key));
   const unmet = step.prerequisites.filter((p) => !prerequisiteMet(p, inputs, ctx));
-  const blocked = unmet.length > 0 || missingInputs.length > 0 || unexpected.length > 0
-    || !ctx.grants.includes(step.operation.authorityRef);
+  const blocked = unmet.length > 0 || missingInputs.length > 0 || unexpected.length > 0;
   return {
     status: blocked ? 'blocked' : step.requiresHumanApproval || step.operation.requiresHumanApproval
       ? 'needs-human-approval' : 'ready',
-    stepId, operation: step.operation, doneCheck: step.doneCheck, inputs, unmet, missingInputs,
+    stepId, operation: step.operation, doneCheck: step.doneCheck, inputs, unmet, missingInputs, guidance: { executionAuthorized: false },
   };
 }
 
