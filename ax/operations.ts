@@ -1,4 +1,8 @@
 import { createInterface } from 'node:readline';
+import { PlaybookRefusal, runApprovedStep, type PlaybookExecutionHost, type StepRequest } from './playbook-runner.ts';
+import type { ApprovedBundle } from './playbooks.ts';
+
+export interface HostedPlaybooks { bundle: ApprovedBundle; host: PlaybookExecutionHost }
 
 export interface Principal {
   tenantId: string;
@@ -25,12 +29,15 @@ export interface OperationDescriptor {
 }
 
 export interface OperationsIo { out(line: string): void; err(line: string): void }
-type ErrorCode = 'authentication' | 'insufficient_authority' | 'required_approval' | 'invalid_parameters' | 'not_found';
-type OperationError = { code: ErrorCode; message: string; retryable: false };
+type ErrorCode = 'authentication' | 'insufficient_authority' | 'required_approval' | 'invalid_parameters' | 'not_found' | 'stale_state' | 'temporarily_unavailable';
+type OperationError = { code: ErrorCode; message: string; retryable: boolean; nextAction?: { kind: string } };
 type ServedOperationOutcome = { ok: true; value: Record<string, unknown> } | { ok: false; error: OperationError };
 
 function operationError(code: ErrorCode, message?: string): OperationError {
-  return { code, message: message ?? code.replaceAll('_', ' '), retryable: false };
+  return {
+    code, message: message ?? code.replaceAll('_', ' '), retryable: code === 'temporarily_unavailable',
+    ...(code === 'stale_state' ? { nextAction: { kind: 'refresh_state' } } : {}),
+  };
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -119,8 +126,9 @@ async function callClarificationReceipt(args: unknown, host: ClarificationReceip
 interface OperationStdioIo { readLine(): Promise<string | null>; writeLine(line: string): void }
 
 export async function serveOperationToolsStdio(
-  io: OperationStdioIo, _bundle?: unknown, _executionHost?: unknown, receipts?: ClarificationReceiptHost,
+  io: OperationStdioIo, bundle?: ApprovedBundle, host?: PlaybookExecutionHost, receipts?: ClarificationReceiptHost,
 ): Promise<void> {
+  const execution = bundle && host ? { bundle, host } : undefined;
   while (true) {
     const line = await io.readLine();
     if (line === null) return;
@@ -137,13 +145,18 @@ export async function serveOperationToolsStdio(
     } else if (message.method === 'ping') {
       reply({ result: {} });
     } else if (message.method === 'tools/list') {
-      const descriptor = CLARIFICATION_RECEIPT_OPERATION;
-      reply({ result: { tools: receipts ? [{ name: descriptor.tool, title: descriptor.title,
-        description: descriptor.summary, inputSchema: descriptor.input, outputSchema: descriptor.result }] : [] } });
+      const tools = [
+        ...(receipts ? [CLARIFICATION_RECEIPT_OPERATION] : []),
+        ...(execution ? [EXECUTE_OPERATION] : []),
+      ].map(({ tool, title, summary, input, result }) =>
+        ({ name: tool, title, description: summary, inputSchema: input, outputSchema: result }));
+      reply({ result: { tools } });
     } else if (message.method === 'tools/call' && record(message.params)) {
       const outcome = receipts && message.params.name === CLARIFICATION_RECEIPT_OPERATION.tool
         ? await callClarificationReceipt(message.params.arguments ?? {}, receipts)
-        : { ok: false as const, error: operationError('not_found', 'Operation unavailable.') };
+        : execution && message.params.name === EXECUTE_OPERATION.tool
+          ? await callPlaybook(message.params.arguments, execution)
+          : { ok: false as const, error: operationError('not_found', 'Operation unavailable.') };
       const structuredContent = outcome.ok ? outcome.value : outcome.error;
       reply({ result: { isError: !outcome.ok, structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }] } });
     } else {
@@ -152,12 +165,60 @@ export async function serveOperationToolsStdio(
   }
 }
 
+const EXECUTE_OPERATION: OperationDescriptor = {
+  id: 'playbook.execute_step', tool: 'junior.playbook.execute_step', title: 'Execute approved playbook step',
+  summary: 'Execute one approved, host-configured step and check its outcome independently.',
+  surfaces: ['cli', 'mcp'], effect: 'write', scope: 'host-authorized',
+  prerequisites: ['An approved playbook and scoped host are configured.'],
+  requiresApproval: true, done: { id: 'playbook.step.verified', description: 'The independent check passed.' },
+  input: { type: 'object', additionalProperties: false, required: ['playbookId', 'version', 'stepId', 'inputs'],
+    properties: { playbookId: { type: 'string' }, version: { type: 'string' }, stepId: { type: 'string' }, inputs: { type: 'object' } } },
+  result: { type: 'object', additionalProperties: false, required: ['status'],
+    properties: { status: { type: 'string' }, next: { type: 'string' }, reason: { type: 'string' } } },
+};
+
+async function callPlaybook(args: unknown, execution: HostedPlaybooks): Promise<ServedOperationOutcome> {
+  const malformed = validateOperationArguments(EXECUTE_OPERATION, args);
+  if (malformed) return { ok: false, error: malformed };
+  const request = args as StepRequest;
+  if (!record(request.inputs) || [request.playbookId, request.version, request.stepId].some((value) => !value || value.length > 200)) {
+    return { ok: false, error: operationError('invalid_parameters') };
+  }
+  try {
+    const result = await runApprovedStep(execution.bundle, request, execution.host);
+    return result.status === 'verified' && result.next === null
+      ? { ok: true, value: { status: 'verified' } } : { ok: true, value: result };
+  } catch (error) {
+    return { ok: false, error: operationError(error instanceof PlaybookRefusal ? error.code : 'temporarily_unavailable') };
+  }
+}
+
 export async function runOperationsCommand(
-  args: string[], io: OperationsIo = { out: console.log, err: console.error },
+  args: string[], io: OperationsIo = { out: console.log, err: console.error }, execution?: HostedPlaybooks,
 ): Promise<number> {
-  if (args.length !== 1 || args[0] !== 'serve') {
-    io.err('Usage: junior operations serve');
+  if ((args[0] !== 'execute' || args.length !== 2) && (args[0] !== 'serve' || args.length !== 1)) {
+    io.err('Usage: junior operations execute <request-json> | serve');
     return 2;
+  }
+  if (!execution) {
+    try { execution = await (await import('./playbook-host-config.ts')).loadHostedPlaybooks(process.env); }
+    catch { io.err(JSON.stringify({ error: 'playbook_host_configuration_unavailable' })); return 2; }
+  }
+  if (args[0] === 'execute') {
+    let request: unknown;
+    try { request = JSON.parse(args[1] ?? ''); }
+    catch { io.err(JSON.stringify(operationError('invalid_parameters'))); return 2; }
+    if (!execution) {
+      io.err(JSON.stringify(operationError('not_found', 'Playbook host is unavailable.')));
+      return 2;
+    }
+    const outcome = await callPlaybook(request, execution);
+    if (!outcome.ok) {
+      io.err(JSON.stringify(outcome.error));
+      return outcome.error.code === 'temporarily_unavailable' ? 3 : 2;
+    }
+    io.out(JSON.stringify(outcome.value));
+    return 0;
   }
   const { loadClarificationReceiptHost } = await import('./clarification-host-config.ts');
   let receipts: ClarificationReceiptHost | undefined;
@@ -169,7 +230,7 @@ export async function runOperationsCommand(
     await serveOperationToolsStdio({
       readLine: async () => { const result = await lines.next(); return result.done ? null : result.value; },
       writeLine: io.out,
-    }, undefined, undefined, receipts);
+    }, execution?.bundle, execution?.host, receipts);
   } finally {
     input.close();
   }
