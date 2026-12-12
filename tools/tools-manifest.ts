@@ -224,11 +224,11 @@ export function sha256Hex(data: string | Buffer): string {
 }
 
 /** Atomic file write: temp file in the same dir, then rename over the target. */
-export function writeFileAtomic(filePath: string, data: string): void {
+export function writeFileAtomic(filePath: string, data: string, options?: { mode?: number }): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.tmp`);
-  fs.writeFileSync(tmp, data);
+  fs.writeFileSync(tmp, data, options);
   fs.renameSync(tmp, filePath);
 }
 

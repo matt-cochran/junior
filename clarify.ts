@@ -24,9 +24,12 @@
 // that literally contains a `path:line` excerpt: nothing is invented.
 // ---------------------------------------------------------------------------
 
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { callHop } from './tools/tools.ts';
+import { sha256Hex, withManifestLock, writeFileAtomic } from './tools/tools-manifest.ts';
+import { canonicalJson } from './matrix-adapters.ts';
 import {
   elicitationClaims,
   elicitationSignals,
@@ -125,12 +128,24 @@ export interface ClarifyBatch {
   artifactDir: string | null;
 }
 
-export type ClarifyContinuation =
+type ClarifyResult =
   | ClarifyBatch
   | { outcome: 'plan_drafted'; sessionId: string; round: number; spec: unknown; plan: PlanDocument; planPath: string }
   | { outcome: 'brief'; sessionId: string; round: number; spec: unknown; brief: Brief; briefPath: string; briefMdPath: string }
   | { outcome: 'contract'; sessionId: string; round: number; spec: unknown; contract: any; contractPath: string }
   | { outcome: 'escalated'; sessionId: string; round: number; blockers: string[] };
+
+type AcceptedClarification = ClarifyResult & { continuationId: string };
+type PendingClarification = {
+  outcome: 'pending';
+  sessionId: string;
+  round: number;
+  continuationId: string;
+  message: string;
+};
+
+export type ClarifyContinuation = AcceptedClarification | PendingClarification;
+
 
 export interface ClarifyDeps {
   /** Artifact directory for `clarify.json`/`clarify.md`. */
@@ -583,11 +598,14 @@ export function readLatestClarify(cwd: string, contractId: string): { batch: Cla
 async function appendAnswer(
   deps: ClarifyDeps,
   sessionId: string,
+  round: number,
   question: ClarifyQuestion,
   answer: ClarifyAnswer,
 ): Promise<void> {
+  // The same question label can recur with a different approved answer in a later round.
+  const questionKey = round === 1 ? question.id : `round-${round}:${question.id}`;
   if (answer.stance === 'amend') {
-    const id = `clarify:${sessionId}/amendment:${question.id}`;
+    const id = `clarify:${sessionId}/amendment:${questionKey}`;
     await elicit(deps, 'append', {
       variant: 'add_claim',
       session_id: sessionId,
@@ -612,7 +630,7 @@ async function appendAnswer(
   if (!question.claimIds.length) return;
   const source_type = answer.stance === 'refute' ? 'user_refutation' : 'user_assent';
   const claimId = question.claimIds[0];
-  const id = `evidence:${claimId}:${source_type}:${question.id}`;
+  const id = `evidence:${claimId}:${source_type}:${questionKey}`;
   await elicit(deps, 'append', {
     variant: 'add_evidence',
     session_id: sessionId,
@@ -704,6 +722,8 @@ export interface ApplyAnswersOptions {
   task: any;
   answers: Record<string, ClarifyAnswer>;
   deps?: ClarifyDeps;
+  /** The intended round, when the caller wants to distinguish identical answers across rounds. */
+  round?: number;
   /** The batch to continue (defaults to the latest on disk). */
   batch?: ClarifyBatch;
 }
@@ -728,6 +748,63 @@ export function validateClarifyAnswers(answers: unknown, batch: ClarifyBatch): a
   }
 }
 
+type ReceiptBinding = { digest: string; sessionId: string; round: number };
+type StoredClarification =
+  | Exclude<AcceptedClarification, { outcome: 'contract' }>
+  | (Omit<Extract<AcceptedClarification, { outcome: 'contract' }>, 'contract'> & { contractDigest: string });
+type ClarificationReceipt =
+  | (ReceiptBinding & { status: 'pending'; continuationId: string })
+  | (ReceiptBinding & { status: 'accepted'; result: StoredClarification });
+
+function readClarificationReceipt(path: string, sessionId: string, round: number): ClarificationReceipt | undefined {
+  if (!existsSync(path)) return undefined;
+  const receipt = JSON.parse(readFileSync(path, 'utf8'));
+  if (!isRecord(receipt) || typeof receipt.digest !== 'string' ||
+      receipt.sessionId !== sessionId || receipt.round !== round ||
+      (receipt.status === 'pending'
+        ? typeof receipt.continuationId !== 'string'
+        : receipt.status !== 'accepted' || !isRecord(receipt.result) ||
+          receipt.result.sessionId !== sessionId ||
+          receipt.result.round !== (receipt.result.outcome === 'needs_answers' ? round + 1 : round) ||
+          typeof receipt.result.continuationId !== 'string' || receipt.result.outcome === 'pending')) {
+    throw new Error('Invalid clarification receipt. Resolve the saved decision before retrying.');
+  }
+  return receipt as ClarificationReceipt;
+}
+
+/** Narrow projection for a trusted host. The locator and binding must be resolved before calling. */
+export function readClarificationReceiptStatus(
+  path: string, sessionId: string, round: number, continuationId: string,
+): 'accepted' | 'pending' | undefined {
+  const receipt = readClarificationReceipt(path, sessionId, round);
+  if (!receipt) return undefined;
+  const id = receipt.status === 'accepted' ? receipt.result.continuationId : receipt.continuationId;
+  return id === continuationId ? receipt.status : undefined;
+}
+
+function replayClarification(receipt: ClarificationReceipt): ClarifyContinuation {
+  if (receipt.status === 'accepted') {
+    if (receipt.result.outcome !== 'contract') return receipt.result;
+    const { contractDigest, ...result } = receipt.result;
+    const contract = JSON.parse(readFileSync(result.contractPath, 'utf8'));
+    if (sha256Hex(canonicalJson(contract)) !== contractDigest) {
+      throw new Error('The original clarified contract changed. Resolve the saved decision before retrying.');
+    }
+    return { ...result, contract };
+  }
+  const { continuationId, sessionId, round } = receipt;
+  return {
+    outcome: 'pending', continuationId, sessionId, round,
+    message: 'The decision may have reached elicitation. Verify the saved session before attempting recovery.',
+  };
+}
+
+function storedClarification(result: AcceptedClarification): StoredClarification {
+  if (result.outcome !== 'contract') return result;
+  const { contract, ...receipt } = result;
+  return { ...receipt, contractDigest: sha256Hex(canonicalJson(contract)) };
+}
+
 /**
  * Apply the manager's answers, re-assess readiness and either write the
  * clarified contract (an explicit workflow), hand the exported spec to the cpm
@@ -741,8 +818,15 @@ export async function applyAnswers(options: ApplyAnswersOptions): Promise<Clarif
     : readLatestClarify(cwd, text(task?.id));
   if (!found) throw new Error(`No clarification session found for ${text(task?.id)}; run the handoff first.`);
   const batch = found.batch;
-  validateClarifyAnswers(options.answers, batch);
   const sessionId = batch.sessionId;
+  if (sessionId !== clarifySessionId(text(task?.id))) {
+    throw new Error('Invalid clarification answers: the saved session belongs to a different task.');
+  }
+  const latestRound = batch.round ?? 1;
+  const round = options.round ?? latestRound;
+  if (!Number.isSafeInteger(latestRound) || !Number.isSafeInteger(round) || round < 1 || round > latestRound) {
+    throw new Error('Invalid clarification answers: the requested round is unavailable.');
+  }
 
   // The resolution order for the artifact dir and routing is: explicit deps,
   // then the batch recorded at start.
@@ -753,11 +837,77 @@ export async function applyAnswers(options: ApplyAnswersOptions): Promise<Clarif
       ?? (typeof task?.hopFrom === 'string' && task.hopFrom.trim() ? resolve(cwd, task.hopFrom) : undefined),
     playbooks: options.deps?.playbooks ?? batch.playbooks,
   };
+  const artifactDir = resolve(found.dir);
+  const configuredDir = resolve(deps.dir as string);
+  const scope = sha256Hex(canonicalJson({ artifactDir, cwd: resolve(cwd), sessionId }));
+  // Keep the usual handoff paths. Partition explicitly overridden output directories
+  // so one session cannot overwrite another session's contract or answers.
+  const dir = configuredDir === artifactDir ? artifactDir : join(configuredDir, `clarification-${scope}`);
+  deps.dir = dir;
+  const receiptDir = join(artifactDir, `clarification-receipts-${scope}`);
+  const receiptPath = (number: number) => join(receiptDir, `round-${number}.json`);
+  const readReceipt = (number: number) => readClarificationReceipt(receiptPath(number), sessionId, number);
+  const digest = sha256Hex(canonicalJson({
+    sessionId, task, answers: options.answers, hopPath: deps.hopPath, configuredDir,
+    playbooks: deps.playbooks,
+  }));
+  if (!existsSync(receiptDir)) {
+    validateClarifyAnswers(options.answers, batch);
+    mkdirSync(receiptDir, { recursive: true, mode: 0o700 });
+  }
 
+  // A claimed attempt may have reached the companion even if the worker died
+  // before recording the outcome. Do not dispatch another append in that case.
+  const claim = await withManifestLock(join(receiptDir, 'receipts'), 5_000, async () => {
+    const existing = readReceipt(round);
+    if (existing) {
+      if (existing.digest !== digest) {
+        throw new Error('Invalid clarification answers: this round already has a different recorded decision.');
+      }
+      return { kind: 'replay', result: replayClarification(existing) } as const;
+    }
+    if (round !== latestRound) {
+      throw new Error('Invalid clarification answers: the requested round has no saved decision.');
+    }
+    if (!options.batch && round > 1) {
+      const previous = readReceipt(round - 1);
+      if (previous?.status === 'pending' || (options.round === undefined && previous?.digest === digest)) {
+        return { kind: 'replay', result: replayClarification(previous) } as const;
+      }
+    }
+    validateClarifyAnswers(options.answers, batch);
+    const pending = { status: 'pending', digest, continuationId: randomUUID(), sessionId, round } as const;
+    writeFileAtomic(receiptPath(round), JSON.stringify(pending), { mode: 0o600 });
+    return { kind: 'claimed', pending } as const;
+  });
+  if (claim.kind === 'replay') return claim.result;
+  const pending = claim.pending;
+  try {
+    const result: AcceptedClarification = {
+      ...await continueClarification(options, batch, deps),
+      continuationId: pending.continuationId,
+    };
+    const receipt: ClarificationReceipt = {
+      status: 'accepted', digest, sessionId, round, result: storedClarification(result),
+    };
+    writeFileAtomic(receiptPath(round), JSON.stringify(receipt), { mode: 0o600 });
+    return result;
+  } catch {
+    return replayClarification(pending);
+  }
+}
+
+async function continueClarification(
+  options: ApplyAnswersOptions,
+  batch: ClarifyBatch,
+  deps: ClarifyDeps,
+): Promise<ClarifyResult> {
+  const { cwd, task } = options;
+  const { sessionId } = batch;
   for (const [id, answer] of Object.entries(options.answers ?? {})) {
     const question = batch.questions.find((candidate) => candidate.id === id);
     if (!question) continue;
-    await appendAnswer(deps, sessionId, question, answer);
+    await appendAnswer(deps, sessionId, batch.round ?? 1, question, answer);
   }
   const explicitWorkflow = typeof task?.workflow === 'string' && task.workflow !== 'auto';
   const clarified = explicitWorkflow
