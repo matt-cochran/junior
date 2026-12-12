@@ -768,6 +768,11 @@ async function main(argv: string[]): Promise<void> {
  const rest = argv.slice(1);
  if (!command || command === '--help' || command === '-h' || command === 'help') { console.log(usage()); return; }
  if (command === '--version' || command === '-v' || command === 'version') { console.log(readPackageVersion(import.meta.url)); return; }
+ if (command === 'operations') {
+  const { runOperationsCommand } = await import('./ax/operations.ts');
+  process.exitCode = await runOperationsCommand(rest);
+  return;
+ }
  if (command === 'feedback') {
   const { runFeedbackCommand } = await import('./ax/feedback-cli.ts');
   process.exitCode = await runFeedbackCommand(rest);
