@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-12
+
+### Added
+
+- Add approved agent help, executable playbooks, independently verified Work outcomes, and scoped Journeeze resistance reporting (#341).
+
+### Fixed
+
+- Resume clarification handoffs from durable session state and reconcile lost evidence acknowledgements without duplicating the recorded answer (#339, #340).
+
 ## [0.25.0] - 2026-12-10
 
 ### Added

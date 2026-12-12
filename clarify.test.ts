@@ -9,7 +9,7 @@
 
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -613,4 +613,478 @@ test('an open-hypothesis question quotes a long claim label as a bounded excerpt
   const { callHop } = fixtureHop(top, state);
   const batch = await questionBatch('fixture-elicit-20261020b', { callHop: callHop as any });
   assert.ok(batch.questions[0].question.length <= 'Confirm or refute: csv (context: )'.length + MAX_QUESTION_CONTEXT_CHARS);
+});
+
+function clarificationReceiptPath(artifactDir: string, round: number): string {
+  const directory = readdirSync(artifactDir).find((name) => name.startsWith('clarification-receipts-'));
+  assert(directory);
+  return join(artifactDir, directory, `round-${round}.json`);
+}
+
+test('accepted clarification replays the saved receipt and rejects a changed decision', async () => {
+  const dir = workdir();
+  const task = taskFixture(dir, { workflow: 'test_first' });
+  const artifactDir = join(dir, '.delivery', 'clar', '1');
+  const batch = {
+    sessionId: 'clarify:clar', round: 1, playbooks: [], artifactDir,
+    questions: [{ id: 'Q1', question: 'Keep the existing check?', why: 'fixture', suggestedAnswer: null, claimIds: ['claim'] }],
+  } as any;
+  const { callHop, calls } = fakeHop({ ready: true });
+  const options = {
+    cwd: dir, task, batch,
+    answers: { Q1: { stance: 'assent' as const, answer: 'Keep it' } },
+    deps: { callHop: callHop as any },
+  };
+  const accepted = await applyAnswers(options);
+  assert.equal(accepted.outcome, 'contract');
+  if (accepted.outcome !== 'contract') return;
+  assert.deepEqual(accepted.contract.checks, task.checks);
+  const receiptPath = clarificationReceiptPath(artifactDir, 1);
+  assert.equal(statSync(receiptPath).mode & 0o077, 0);
+  assert.equal(statSync(receiptPath).mode & 0o600, 0o600);
+  assert(!readFileSync(receiptPath, 'utf8').includes('Keep it'));
+  assert.deepEqual(await applyAnswers(options), accepted);
+  await assert.rejects(
+    applyAnswers({ ...options, answers: { Q1: { stance: 'refute', answer: 'Change it' } } }),
+    /different recorded decision/,
+  );
+  writeFileSync(accepted.contractPath, JSON.stringify({ ...accepted.contract, constraints: ['superseded'] }));
+  await assert.rejects(applyAnswers(options), /original clarified contract changed/);
+  assert.equal(calls.filter(({ name }) => name === 'append').length, 1);
+});
+
+test('interrupted clarification keeps one pending receipt without appending again', async () => {
+  const dir = workdir();
+  const task = taskFixture(dir, { workflow: 'test_first' });
+  const artifactDir = join(dir, '.delivery', 'clar', '1');
+  const batch = {
+    sessionId: 'clarify:clar', round: 1, playbooks: [], artifactDir,
+    questions: [{ id: 'Q1', question: 'Keep the existing check?', why: 'fixture', suggestedAnswer: null, claimIds: ['claim'] }],
+  } as any;
+  let appends = 0;
+  const options = {
+    cwd: dir, task, batch,
+    answers: { Q1: { stance: 'assent' as const, answer: 'Keep it' } },
+    deps: { callHop: (async (_hop, _tool, request) => {
+      if (request.tool !== 'append') throw new Error('unsupported state projection');
+      appends++;
+      const receiptPath = clarificationReceiptPath(artifactDir, 1);
+      assert.equal(statSync(receiptPath).mode & 0o777, 0o600);
+      const pending = JSON.parse(readFileSync(receiptPath, 'utf8'));
+      assert.equal(pending.status, 'pending');
+      throw new Error('connection lost after append');
+    }) as any },
+  };
+  const [first, concurrent] = await Promise.all([applyAnswers(options), applyAnswers(options)]);
+  assert.equal(first.outcome, 'pending');
+  assert.deepEqual(first, concurrent);
+  assert.deepEqual(await applyAnswers(options), first);
+  assert.equal(appends, 1);
+  assert.equal(existsSync(join(artifactDir, 'clarified-contract.json')), false);
+});
+
+test('a retry replays its prior round after the next questions are written', async () => {
+  const dir = workdir();
+  const task = taskFixture(dir);
+  const artifactDir = join(dir, '.delivery', 'clar', '1');
+  mkdirSync(artifactDir, { recursive: true });
+  writeFileSync(clarifyPath(artifactDir), JSON.stringify({
+    sessionId: 'clarify:clar', round: 1, playbooks: [], artifactDir,
+    questions: [{ id: 'Q1', question: 'Keep the existing check?', why: 'fixture', suggestedAnswer: null, claimIds: ['claim'] }],
+  }));
+  const { callHop, calls } = fakeHop({ ready: false, signals: [COVERAGE_GAP] });
+  const options = {
+    cwd: dir, task,
+    answers: { Q1: { stance: 'amend' as const, answer: 'Keep it' } },
+    deps: { callHop: callHop as any },
+  };
+  const first = await applyAnswers(options);
+  assert.equal(first.outcome, 'needs_answers');
+  assert.equal(first.round, 2);
+  assert.deepEqual(await applyAnswers(options), first);
+  assert.deepEqual(await applyAnswers({ ...options, round: 1 }), first);
+  assert.equal(calls.filter(({ name }) => name === 'append').length, 1);
+  const second = await applyAnswers({ ...options, round: 2 });
+  assert.equal(second.round, 3);
+  assert.notEqual(second.continuationId, first.continuationId);
+  const amendments = calls.filter(({ name }) => name === 'append');
+  assert.equal(amendments.length, 2);
+  assert.notEqual(amendments[0]?.args.claim.id, amendments[1]?.args.claim.id);
+});
+
+
+test('clarification sessions sharing an output root have isolated receipts and continuations', async () => {
+  const dir = workdir();
+  const shared = join(dir, 'shared');
+  const { callHop, calls } = fakeHop({ ready: true });
+  const session = (id: string, answer: string) => ({
+    cwd: dir,
+    task: taskFixture(dir, { id, workflow: 'test_first' }),
+    batch: {
+      sessionId: 'clarify:' + id, round: 1, playbooks: [], artifactDir: join(dir, '.delivery', id, '1'),
+      questions: [{ id: 'Q1', question: 'Keep the existing check?', why: 'fixture', suggestedAnswer: null, claimIds: ['claim'] }],
+    } as any,
+    answers: { Q1: { stance: 'assent' as const, answer } },
+    deps: { dir: shared, callHop: callHop as any },
+  });
+  const first = session('first', 'First decision');
+  const second = session('second', 'Second decision');
+  const [a, b] = await Promise.all([applyAnswers(first), applyAnswers(second)]);
+  assert.equal(a.outcome, 'contract');
+  assert.equal(b.outcome, 'contract');
+  if (a.outcome !== 'contract' || b.outcome !== 'contract') return;
+  assert.notEqual(a.contractPath, b.contractPath);
+  assert(!readFileSync(a.contractPath, 'utf8').includes('Second decision'));
+  assert(!readFileSync(b.contractPath, 'utf8').includes('First decision'));
+  assert.deepEqual(await applyAnswers(first), a);
+  assert.deepEqual(await applyAnswers(second), b);
+  assert.equal(calls.filter(({ name }) => name === 'append').length, 2);
+});
+
+test('clarification refuses a saved result or batch from a different round or session', async () => {
+  const dir = workdir();
+  const artifactDir = join(dir, '.delivery', 'clar', '1');
+  const { callHop, calls } = fakeHop({ ready: true });
+  const options = {
+    cwd: dir, task: taskFixture(dir, { workflow: 'test_first' }),
+    batch: {
+      sessionId: 'clarify:clar', round: 1, playbooks: [], artifactDir,
+      questions: [{ id: 'Q1', question: 'Keep the existing check?', why: 'fixture', suggestedAnswer: null, claimIds: ['claim'] }],
+    } as any,
+    answers: { Q1: { stance: 'assent' as const, answer: 'Keep it' } },
+    deps: { callHop: callHop as any },
+  };
+  await assert.rejects(
+    applyAnswers({ ...options, batch: { ...options.batch, sessionId: 'clarify:other' } }),
+    /saved session belongs to a different task/,
+  );
+  assert.equal(calls.length, 0);
+  await applyAnswers(options);
+  const path = clarificationReceiptPath(artifactDir, 1);
+  const receipt = JSON.parse(readFileSync(path, 'utf8'));
+  for (const mismatch of [{ sessionId: 'clarify:other' }, { round: 2 }]) {
+    writeFileSync(path, JSON.stringify({ ...receipt, result: { ...receipt.result, ...mismatch } }));
+    await assert.rejects(applyAnswers(options), /Invalid clarification receipt/);
+  }
+  assert.equal(calls.filter(({ name }) => name === 'append').length, 1);
+});
+
+/** A stateful companion that persists before ACK just like the Elicitation event log. */
+function statefulClarificationHop() {
+  let coverage: unknown;
+  let stateAvailable = true;
+  let readyAvailable = true;
+  let interrupted: 'before' | 'after' | undefined;
+  const claims = new Map<string, Record<string, any>>();
+  const evidence = new Map<string, Record<string, any>>();
+  const appended: string[] = [];
+  let opens = 0;
+  const state = (sessionId: string) => ({
+    session_id: sessionId,
+    coverage_schema: coverage,
+    claims: [...claims.values()].map((claim) => ({
+      ...claim, standing: 'open',
+      evidence: [...evidence.values()].filter(({ claim_id }) => claim_id === claim.id).map(({ id }) => id),
+    })),
+    signals: [...claims.values()].slice(0, 1).map(({ id }) => openHypothesis(id)),
+  });
+  const callHop = async (_hop: string, _tool: string, request: any) => {
+    const args = request.arguments;
+    const ok = (result: unknown) => ({ ok: true, result });
+    switch (request.tool) {
+      case 'session.open':
+        opens++;
+        coverage ??= args.coverage_schema;
+        return ok(state(args.session_id));
+      case 'question.next':
+        return ok({ question: state(args.session_id).signals[0] ?? null });
+      case 'state.get':
+        if (!stateAvailable) throw new Error('projection temporarily unavailable');
+        return ok(state(args.session_id));
+      case 'readiness.assess':
+        if (!readyAvailable) throw new Error('assessment temporarily unavailable');
+        return ok({ ready: true });
+      case 'append': {
+        const row = args.claim ?? args.evidence;
+        const store = args.claim ? claims : evidence;
+        appended.push(row.id);
+        const failure = interrupted;
+        interrupted = undefined;
+        if (failure === 'before') throw new Error('disconnected before writing');
+        if (store.has(row.id)) throw new Error('duplicate id');
+        store.set(row.id, structuredClone(row));
+        if (failure === 'after') throw new Error('acknowledgement lost after writing');
+        return ok(state(args.session_id));
+      }
+      default: throw new Error('unexpected companion operation');
+    }
+  };
+  return {
+    calls: { appended, opens: () => opens }, claims, evidence, callHop: callHop as any,
+    interrupt(next: 'before' | 'after') { interrupted = next; },
+    stateAvailable(value: boolean) { stateAvailable = value; },
+    readyAvailable(value: boolean) { readyAvailable = value; },
+  };
+}
+
+test('repeated start across delivery runs reuses one batch and settled decision', async () => {
+  const cwd = workdir();
+  const task = taskFixture(cwd, { workflow: 'test_first' });
+  const firstDir = join(cwd, '.delivery', 'clar', '1');
+  const nextDir = join(cwd, '.delivery', 'clar', '2');
+  const companion = statefulClarificationHop();
+  const deps = { sourceCwd: cwd, callHop: companion.callHop };
+  const [first, repeated] = await Promise.all([
+    startClarification(task, { ...deps, dir: firstDir }),
+    startClarification(task, { ...deps, dir: nextDir }),
+  ]);
+  assert.deepEqual(repeated, first);
+  assert.equal(companion.calls.opens(), 1);
+  assert.equal(companion.calls.appended.length, 2);
+  const decision = { cwd, task, answers: { Q1: { stance: 'assent' as const, answer: 'Use this check' } }, deps };
+  const accepted = await applyAnswers(decision);
+  assert.equal(accepted.outcome, 'contract');
+  await startClarification(task, { ...deps, dir: nextDir });
+  assert.deepEqual(await applyAnswers(decision), accepted);
+  assert.equal(companion.calls.appended.length, 3);
+  await assert.rejects(startClarification({ ...task, acceptance: ['Different'] }, deps), /different clarification seed/);
+  assert.equal(companion.calls.opens(), 1);
+  await assert.rejects(
+    applyAnswers({ ...decision, batch: { ...first, artifactDir: nextDir } }), /different clarification artifact/,
+  );
+});
+
+test('interrupted seeding resumes only identical projected claims', async () => {
+  const cwd = workdir();
+  const task = taskFixture(cwd);
+  const companion = statefulClarificationHop();
+  const firstDir = join(cwd, '.delivery', 'clar', '1');
+  const deps = { sourceCwd: cwd, callHop: companion.callHop, dir: firstDir };
+  companion.interrupt('after');
+  companion.stateAvailable(false);
+  await assert.rejects(startClarification(task, deps), /seeding is pending reconciliation/);
+  companion.stateAvailable(true);
+  const batch = await startClarification(task, { ...deps, dir: join(cwd, '.delivery', 'clar', '2') });
+  assert.equal(batch.artifactDir, firstDir);
+  assert.equal(companion.claims.size, 2);
+  assert.equal(companion.calls.appended.length, 2);
+});
+
+test('legacy batch selection uses round and run number instead of directory touches', () => {
+  const cwd = workdir();
+  const make = (run: number, round: number) => {
+    const artifactDir = join(cwd, '.delivery', 'clar', String(run));
+    mkdirSync(artifactDir, { recursive: true });
+    writeFileSync(clarifyPath(artifactDir), JSON.stringify({ sessionId: 'clarify:clar', round, artifactDir, questions: [] }));
+    return artifactDir;
+  };
+  make(1, 3);
+  const selected = make(2, 3);
+  const touched = make(50, 2);
+  writeFileSync(join(touched, 'unrelated.txt'), 'updates mtime but not clarification progress');
+  assert.equal(readLatestClarify(cwd, 'clar')?.dir, selected);
+});
+
+test('a missing assent retries once, and a durable ACK survives a readiness failure', async () => {
+  const cwd = workdir();
+  const task = taskFixture(cwd, { workflow: 'test_first' });
+  const companion = statefulClarificationHop();
+  const deps = { callHop: companion.callHop, dir: join(cwd, '.delivery', 'clar', '1') };
+  await startClarification(task, deps);
+  const decision = { cwd, task, answers: { Q1: { stance: 'assent' as const, answer: 'Use this check' } }, deps };
+  companion.interrupt('before');
+  const first = await applyAnswers(decision);
+  assert.equal(first.outcome, 'pending');
+  companion.readyAvailable(false);
+  assert.deepEqual(await applyAnswers(decision), first);
+  assert.equal(companion.evidence.size, 1);
+  companion.readyAvailable(true);
+  const settled = await applyAnswers(decision);
+  assert.equal(settled.outcome, 'contract');
+  assert.equal(settled.continuationId, first.continuationId);
+  assert.equal(companion.calls.appended.filter((id) => id.startsWith('evidence:')).length, 2);
+  assert.deepEqual(await applyAnswers(decision), settled);
+});
+
+test('a lost evidence ACK remains pending and a projected divergent amendment conflicts', async () => {
+  for (const stance of ['assent', 'amend'] as const) {
+    const cwd = workdir();
+    const task = taskFixture(cwd, { workflow: 'test_first' });
+    const companion = statefulClarificationHop();
+    const deps = { callHop: companion.callHop, dir: join(cwd, '.delivery', 'clar', '1') };
+    await startClarification(task, deps);
+    const decision = { cwd, task, answers: { Q1: { stance, answer: 'Use this check' } }, deps };
+    companion.interrupt('after');
+    companion.stateAvailable(false);
+    const interrupted = await applyAnswers(decision);
+    assert.equal(interrupted.outcome, 'pending');
+    companion.stateAvailable(true);
+    if (stance === 'assent') {
+      assert.deepEqual(await applyAnswers(decision), interrupted);
+      assert.equal(companion.evidence.size, 1);
+    } else {
+      const amendment = [...companion.claims.values()].find(({ predicate }) => predicate === 'amendment');
+      assert(amendment);
+      const original = amendment.object;
+      amendment.object = { kind: 'value', value: 'Different amendment' };
+      await assert.rejects(applyAnswers(decision), /different claim/);
+      amendment.object = original;
+      const settled = await applyAnswers(decision);
+      assert.equal(settled.outcome, 'contract');
+      assert.equal(settled.continuationId, interrupted.continuationId);
+    }
+    assert.equal(companion.calls.appended.length, 3);
+  }
+});
+
+test('a repeated worker handoff advertises the existing clarification batch across run directories', async () => {
+  const cwd = workdir();
+  const task = taskFixture(cwd, { jev: { mode: 'shadow' }, workflow: 'test_first' });
+  const companion = statefulClarificationHop();
+  const deps = { classify: unclearClassifier, clarify: { hopPath: 'hop.json', callHop: companion.callHop } };
+  const first = await run(task, true, deps);
+  const repeated = await run(task, true, deps);
+  assert.equal(first.status, 'needs_answers');
+  assert.equal(repeated.status, 'needs_answers');
+  assert.notEqual(first.artifactDir, repeated.artifactDir);
+  assert.equal(repeated.clarification.artifactDir, first.artifactDir);
+  assert.deepEqual(repeated.clarification.questions, first.clarification.questions);
+  const decision = { cwd, task, answers: { Q1: { stance: 'assent' as const, answer: 'Use this check' } }, deps: deps.clarify };
+  const accepted = await applyAnswers(decision);
+  assert.equal(accepted.outcome, 'contract');
+  assert.deepEqual(await applyAnswers(decision), accepted);
+  assert.equal(companion.calls.appended.length, 3);
+  assert.equal(companion.calls.opens(), 1);
+  await assert.rejects(
+    applyAnswers({ ...decision, task: { ...task, checks: [{ command: 'different-check' }] } }),
+    /no longer matches its clarification seed/,
+  );
+});
+
+test('the local Elicitation journal matcher requires one complete, exact event', async () => {
+  const { matchElicitationJournal } = await import('./tools/elicitation-journal.ts');
+  const sessionId = 'clarify:clar';
+  const evidence = {
+    id: 'evidence:clarify:clar/acceptance:0:user_assent:Q1', session_id: sessionId,
+    claim_id: 'clarify:clar/acceptance:0', source_type: 'user_assent', detail: 'Keep the existing check',
+    source: { turn_id: 'test' },
+  };
+  const opened = { type: 'session_opened', session_id: sessionId, coverage_schema: { dimensions: [] } };
+  const event = { type: 'evidence_added', evidence };
+  const lines = (...rows: unknown[]) => Buffer.from(rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+  assert.equal(matchElicitationJournal(lines(opened, event), sessionId, evidence), 'same');
+  assert.equal(matchElicitationJournal(lines(opened, { ...event, evidence: { ...evidence, detail: 'Different' } }), sessionId, evidence), 'conflict');
+  assert.equal(matchElicitationJournal(lines(opened, event, event), sessionId, evidence), 'unavailable');
+  assert.equal(matchElicitationJournal(lines(opened, event).subarray(0, -1), sessionId, evidence), 'unavailable');
+  assert.equal(matchElicitationJournal(lines(opened, event, { type: 'unsupported' }), sessionId, evidence), 'unavailable');
+  assert.equal(matchElicitationJournal(lines({ ...opened, session_id: 'other' }, event), sessionId, evidence), 'unavailable');
+});
+
+test('managed local Hop reconciles a lost evidence ACK and refuses a divergent native event', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { createHash } = await import('node:crypto');
+  const { appendFileSync, rmSync } = await import('node:fs');
+  const dir = workdir();
+  try {
+    const command = join(dir, 'elicitation');
+    // Synthetic managed binary fixture using the same registered spawn, environment and on-disk event layout.
+    writeFileSync(command, String.raw`#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const rl = require('node:readline').createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const req = JSON.parse(line);
+  if (req.id == null) return;
+  const send = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }) + '\n');
+  if (req.method === 'initialize') return send({ protocolVersion: req.params.protocolVersion, capabilities: { tools: {} } });
+  const arg = req.params.arguments;
+  const claim = { id: arg.session_id + '/acceptance:0', session_id: arg.session_id };
+  const native = process.env.ELICITATION_STATE_DIR;
+  const file = path.join(native, arg.session_id + '.jsonl');
+  const name = req.params.name;
+  if (name === 'append') {
+    fs.mkdirSync(native, { recursive: true });
+    const evidence = { ...arg.evidence };
+    if (arg.session_id.endsWith('conflict')) evidence.detail = 'Native text that must remain private';
+    const rows = [
+      { type: 'session_opened', session_id: arg.session_id, coverage_schema: { dimensions: [] } },
+      { type: 'claim_added', claim },
+      { type: 'evidence_added', evidence },
+    ];
+    fs.appendFileSync(file, rows.map(JSON.stringify).join('\n') + (arg.session_id.endsWith('partial') ? '' : '\n'));
+    return send({ isError: true, structuredContent: { error: 'lost acknowledgement' } });
+  }
+  if (name === 'state.get') {
+    const evidence = fs.existsSync(file)
+      ? fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse)
+        .filter((row) => row.type === 'evidence_added').map((row) => row.evidence.id) : [];
+    return send({ structuredContent: { session_id: arg.session_id, claims: [{ ...claim, evidence }] } });
+  }
+  if (name === 'readiness.assess') return send({ structuredContent: { ready: true } });
+  return send({ isError: true });
+});
+`, { mode: 0o700 });
+    const digest = 'sha256:' + createHash('sha256').update(readFileSync(command)).digest('hex');
+    const managedDir = join(dir, '.junior', 'tools');
+    const managedStatePath = join(managedDir, 'installed.json');
+    mkdirSync(managedDir, { recursive: true });
+    writeFileSync(managedStatePath, JSON.stringify({ schemaVersion: 1, tools: {
+      elicitation: { path: command, repo: 'praxec/elicitation', version: '0.1.0', sourceSha: 'test', binaryDigest: digest },
+    } }));
+    const hopPath = join(dir, 'hop.json');
+    initHop(hopPath, { managedStatePath, probeVersion: () => null });
+    const helper = join(dir, 'run.mjs');
+    const moduleUrl = new URL('./clarify.ts', import.meta.url).href;
+    const helperBody = `
+      import { applyAnswers } from ${JSON.stringify(moduleUrl)};
+      import { join } from 'node:path';
+      const cwd = ${JSON.stringify(dir)};
+      const id = process.argv[2];
+      const sessionId = 'clarify:' + id;
+      try {
+        const result = await applyAnswers({
+          cwd, task: { id, cwd, workflow: 'test_first' }, deps: { hopPath: join(cwd, 'hop.json') },
+          batch: {
+            sessionId, round: 1, artifactDir: join(cwd, '.delivery', id, '1'), playbooks: [],
+            questions: [{ id: 'Q1', question: 'Keep the existing check?', claimIds: [sessionId + '/acceptance:0'] }],
+          },
+          answers: { Q1: { stance: 'assent', answer: 'Keep the existing check' } },
+        });
+        console.log(JSON.stringify({ outcome: result.outcome, continuationId: result.continuationId }));
+      } catch (error) {
+        console.log(JSON.stringify({ error: error.message }));
+      }
+    `;
+    writeFileSync(helper, helperBody);
+    const run = (id: string) => {
+      const result = spawnSync(process.execPath, [helper, id], {
+        env: { ...process.env, HOME: dir }, encoding: 'utf8', timeout: 15_000,
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    const first = run('exact');
+    assert.equal(first.outcome, 'contract');
+    assert.deepEqual(run('exact'), first);
+    const output = run('conflict');
+    assert.match(output.error, /different evidence payload/);
+    assert.doesNotMatch(output.error, /Native text|Keep the existing check|\.jsonl/);
+    assert.equal(existsSync(join(dir, '.delivery', 'conflict', '1', 'clarified-contract.json')), false);
+    const pending = run('partial');
+    assert.equal(pending.outcome, 'pending');
+    const partialJournal = join(dir, 'elicitation-state', 'clarify:partial.jsonl');
+    appendFileSync(partialJournal, '\n');
+    const originalHop = readFileSync(hopPath, 'utf8');
+    const changed = JSON.parse(originalHop);
+    changed.projectId = 'another-test-project';
+    writeFileSync(hopPath, JSON.stringify(changed));
+    assert.deepEqual(run('partial'), pending);
+    writeFileSync(hopPath, originalHop);
+    assert.deepEqual(run('partial'), { ...pending, outcome: 'contract' });
+    assert.equal(readFileSync(partialJournal, 'utf8').trim().split('\n').length, 3);
+    const journal = join(dir, 'elicitation-state', 'clarify:exact.jsonl');
+    assert.equal(readFileSync(journal, 'utf8').trim().split('\n').length, 3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

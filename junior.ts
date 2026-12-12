@@ -37,7 +37,7 @@ function usage(): string {
   '  compact [--json] [--max-chars N] [--hop <hop.json>] [--capture] [--cursor]   print the session-start context block; --capture reads hook input on stdin; --cursor emits Cursor sessionStart JSON',
   '  note    add <text...> [--kind <kind>] | list [--json] | done|promote|dismiss <id>   manage local session notes; fmeca propose-verified <result.json|run id>   print verified-mitigation proposals',
   '  prune   [--older-than 24h] [--keep-last N] [--dry-run]   remove inactive clean retained worktrees; setup [--harness H] [--hop F] [--yes] [--dry-run] [--context-hooks [--scope local|project] [--remove]]',
-  '  init [--no-install] [--no-companions] [--target ...] | update [--target ...] [--with-triz]   set up or update Junior, tools, companions and skills',
+  '  init [--no-install] [--no-companions] [--target ...] | update [--target ...] [--with-triz]   set up or update Junior, tools and skills; operations --help (AX guidance and execution); feedback --help (AX observations)',
  ].join('\n');
 }
 
@@ -69,8 +69,8 @@ interface CommandSpec {
 }
 
 const COMMANDS: Record<string, CommandSpec> = {
- handoff: { flags: ['--mock', '--full', '--quiet'], valueFlags: ['--choose', '--correct', '--answers', '--approve-model'], min: 1, max: 1,
-  help: 'Usage: junior handoff <task.json> [--answers <answers.json>] [--choose <option>] [--correct <id>=<text> ...] [--approve-model <key>] [--mock] [--full] [--quiet]\nAnswers JSON: {"Q1":{"stance":"assent","answer":"Your answer here"}} (stance: assent|refute|amend)' },
+ handoff: { flags: ['--mock', '--full', '--quiet'], valueFlags: ['--choose', '--correct', '--answers', '--answer-round', '--approve-model'], min: 1, max: 1,
+  help: 'Usage: junior handoff <task.json> [--answers <answers.json> [--answer-round <number>]] [--choose <option>] [--correct <id>=<text> ...] [--approve-model <key>] [--mock] [--full] [--quiet]\nAnswers JSON: {"Q1":{"stance":"assent","answer":"Your answer here"}} (stance: assent|refute|amend)' },
  qa: { flags: ['--mock', '--full', '--quiet'], valueFlags: [], min: 1, max: 1,
   help: 'Usage: junior qa <task.json> [--mock] [--full] [--quiet]' },
  run: { flags: ['--mock', '--full', '--quiet'], valueFlags: ['--approve-model'], min: 1, max: 1,
@@ -673,16 +673,21 @@ async function applyCommand({ parsed }: CommandContext): Promise<void> {
  if (result.error) process.exitCode = 1;
 }
 
-async function applyClarificationAnswers(task: any, taskCwd: string, answersArg: string): Promise<void> {
+async function applyClarificationAnswers(task: any, taskCwd: string, answersArg: string, answerRound?: string): Promise<void> {
  const answersPath = resolve(process.cwd(), answersArg);
  let answers: unknown;
  try { answers = JSON.parse(readFileSync(answersPath, 'utf8')); }
  catch { const error: any = new Error('Invalid clarification answers: answers file must contain JSON.'); error.exitCode = 64; throw error; }
  const clarifyDeps = typeof task.hopFrom === 'string' && task.hopFrom.trim() ? { hopPath: resolve(taskCwd, task.hopFrom) } : {};
  const { applyAnswers } = await import('./clarify.ts');
- const outcome = await applyAnswers({ cwd: taskCwd, task, answers, deps: clarifyDeps });
+ const round = answerRound === undefined ? undefined : Number(answerRound);
+ if (answerRound !== undefined && (!/^[1-9][0-9]*$/.test(answerRound) || !Number.isSafeInteger(round))) {
+  throw new Error('Invalid clarification answers: --answer-round must be a positive integer.');
+ }
+ const outcome = await applyAnswers({ cwd: taskCwd, task, answers, deps: clarifyDeps, ...(round === undefined ? {} : { round }) });
  console.log(JSON.stringify(outcome, null, 2));
  if (outcome.outcome === 'escalated') process.exitCode = 3;
+ if (outcome.outcome === 'pending') process.exitCode = 2;
 }
 
 /** Run a plan-backed task under its plan lease; returns undefined when the lease is refused. */
@@ -715,8 +720,11 @@ async function runTaskCommand({ command, parsed }: CommandContext): Promise<void
  if (!parsed.flags.has('--quiet')) deps.progress = (line: string) => { process.stderr.write(`junior: ${line}\n`); };
  const taskCwd = resolve(process.cwd(), typeof task.cwd === 'string' && task.cwd.trim() ? task.cwd : '.');
  if (parsed.values['--answers'] !== undefined) {
-  await applyClarificationAnswers(task, taskCwd, parsed.values['--answers']);
+  await applyClarificationAnswers(task, taskCwd, parsed.values['--answers'], parsed.values['--answer-round']);
   return;
+ }
+ if (parsed.values['--answer-round'] !== undefined) {
+  throw new Error('Invalid clarification answers: --answer-round requires --answers.');
  }
  if (parsed.values['--choose'] !== undefined) task = applyChooseOption(task, taskCwd, parsed);
  const slowMount = detectSlowMount(taskCwd);
@@ -760,6 +768,16 @@ async function main(argv: string[]): Promise<void> {
  const rest = argv.slice(1);
  if (!command || command === '--help' || command === '-h' || command === 'help') { console.log(usage()); return; }
  if (command === '--version' || command === '-v' || command === 'version') { console.log(readPackageVersion(import.meta.url)); return; }
+ if (command === 'operations') {
+  const { runOperationsCommand } = await import('./ax/operations.ts');
+  process.exitCode = await runOperationsCommand(rest);
+  return;
+ }
+ if (command === 'feedback') {
+  const { runFeedbackCommand } = await import('./ax/feedback-cli.ts');
+  process.exitCode = await runFeedbackCommand(rest);
+  return;
+ }
  if (command === 'tools') { const tools = await import('./tools/tools.ts'); process.exitCode = await tools.main(rest); return; }
  if (command === 'mcp') { const mcp = await import('./mcp.ts'); process.exitCode = await mcp.main(rest); return; }
  if (command === 'auth') { const auth = await import('./auth.ts'); process.exitCode = await auth.main(rest); return; }

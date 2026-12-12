@@ -10,7 +10,7 @@ import { loadModelConfig, rosterChoiceCriteria, findProfile } from './roster.ts'
 import type { ModelConfig } from './roster.ts';
 import { assertCommodity, ModelPolicyError } from './model-policy.ts';
 import { collectGitEvidence } from './evidence.ts';
-import { resolveDiscoverReport, startClarification } from './clarify.ts';
+import { resolveDiscoverReport, ClarificationConflict, startClarification } from './clarify.ts';
 import { sessionLockKey, loadResume, resumeExecutionCwd, REVIEW_PROMPT_MAX_CHARS, loadReview, type ResumeInfo } from './worker-resume.ts';
 import { importResumeSession } from './pi-overlay.ts';
 import { DEFAULT_JEV, jevMode, readStickyRoute, stickyApprovalHolds, writeStickyRoute } from './worker-approval.ts';
@@ -567,7 +567,7 @@ async function runClarification(state:RunState, c:PreflightCtx):Promise<any> {
  try {
   emit('clarify');
   const batch = await startClarification(t, {
-    dir,
+    dir, sourceCwd,
     hopPath: t.hopFrom ? resolve(sourceCwd, t.hopFrom) : deps.clarify?.hopPath,
     callHop: deps.clarify?.callHop,
     discoverReport: deps.clarify?.discoverReport ?? resolveDiscoverReport(t, sourceCwd) ?? undefined,
@@ -591,10 +591,11 @@ async function runClarification(state:RunState, c:PreflightCtx):Promise<any> {
     checks:[], artifactDir:dir, jev, workflow:c.decision, runtime:heartbeat.snapshot(), lineage:c.lineage,
     sourceCwd, executionCwd:c.executionCwd, isolation:isolationRecord(state, c),
     toolPlan: preparePlan, modelRouting:c.modelRoute,
-    clarification:{ sessionId:batch.sessionId, round:batch.round, questions } };
+    clarification:{ sessionId:batch.sessionId, round:batch.round, questions, artifactDir:batch.artifactDir } };
    writeFileSync(join(dir,'result.json'),JSON.stringify(clarifyResult,null,2));
    return clarifyResult;
  } catch (e) {
+  if (e instanceof ClarificationConflict) return blockedResult(state, e.message);
   // A session that cannot open must not crash the run; record it and fall
   // through to the normal prepare/implement decision.
   emit(`clarify unavailable: ${msg(e)}`);
