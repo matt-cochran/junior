@@ -330,8 +330,19 @@ class McpClientSession implements McpSession {
       options.clock ?? systemClock,
     );
     session.wire();
-    await session.initialize();
-    return session;
+    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const timer = session.clock.setTimeout(() => {
+      session.die(new HopError("TIMEOUT", `MCP initialization exceeded ${timeoutMs}ms`));
+    }, timeoutMs);
+    try {
+      await session.initialize();
+      return session;
+    } catch (error) {
+      await session.close();
+      throw error;
+    } finally {
+      session.clock.clearTimeout(timer);
+    }
   }
 
   private wire(): void {
