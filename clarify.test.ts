@@ -665,7 +665,8 @@ test('interrupted clarification keeps one pending receipt without appending agai
   const options = {
     cwd: dir, task, batch,
     answers: { Q1: { stance: 'assent' as const, answer: 'Keep it' } },
-    deps: { callHop: (async () => {
+    deps: { callHop: (async (_hop, _tool, request) => {
+      if (request.tool !== 'append') throw new Error('unsupported state projection');
       appends++;
       const receiptPath = clarificationReceiptPath(artifactDir, 1);
       assert.equal(statSync(receiptPath).mode & 0o777, 0o600);
@@ -766,4 +767,196 @@ test('clarification refuses a saved result or batch from a different round or se
     await assert.rejects(applyAnswers(options), /Invalid clarification receipt/);
   }
   assert.equal(calls.filter(({ name }) => name === 'append').length, 1);
+});
+
+/** A stateful companion that persists before ACK just like the Elicitation event log. */
+function statefulClarificationHop() {
+  let coverage: unknown;
+  let stateAvailable = true;
+  let readyAvailable = true;
+  let interrupted: 'before' | 'after' | undefined;
+  const claims = new Map<string, Record<string, any>>();
+  const evidence = new Map<string, Record<string, any>>();
+  const appended: string[] = [];
+  let opens = 0;
+  const state = (sessionId: string) => ({
+    session_id: sessionId,
+    coverage_schema: coverage,
+    claims: [...claims.values()].map((claim) => ({
+      ...claim, standing: 'open',
+      evidence: [...evidence.values()].filter(({ claim_id }) => claim_id === claim.id).map(({ id }) => id),
+    })),
+    signals: [...claims.values()].slice(0, 1).map(({ id }) => openHypothesis(id)),
+  });
+  const callHop = async (_hop: string, _tool: string, request: any) => {
+    const args = request.arguments;
+    const ok = (result: unknown) => ({ ok: true, result });
+    switch (request.tool) {
+      case 'session.open':
+        opens++;
+        coverage ??= args.coverage_schema;
+        return ok(state(args.session_id));
+      case 'question.next':
+        return ok({ question: state(args.session_id).signals[0] ?? null });
+      case 'state.get':
+        if (!stateAvailable) throw new Error('projection temporarily unavailable');
+        return ok(state(args.session_id));
+      case 'readiness.assess':
+        if (!readyAvailable) throw new Error('assessment temporarily unavailable');
+        return ok({ ready: true });
+      case 'append': {
+        const row = args.claim ?? args.evidence;
+        const store = args.claim ? claims : evidence;
+        appended.push(row.id);
+        const failure = interrupted;
+        interrupted = undefined;
+        if (failure === 'before') throw new Error('disconnected before writing');
+        if (store.has(row.id)) throw new Error('duplicate id');
+        store.set(row.id, structuredClone(row));
+        if (failure === 'after') throw new Error('acknowledgement lost after writing');
+        return ok(state(args.session_id));
+      }
+      default: throw new Error('unexpected companion operation');
+    }
+  };
+  return {
+    calls: { appended, opens: () => opens }, claims, evidence, callHop: callHop as any,
+    interrupt(next: 'before' | 'after') { interrupted = next; },
+    stateAvailable(value: boolean) { stateAvailable = value; },
+    readyAvailable(value: boolean) { readyAvailable = value; },
+  };
+}
+
+test('repeated start across delivery runs reuses one batch and settled decision', async () => {
+  const cwd = workdir();
+  const task = taskFixture(cwd, { workflow: 'test_first' });
+  const firstDir = join(cwd, '.delivery', 'clar', '1');
+  const nextDir = join(cwd, '.delivery', 'clar', '2');
+  const companion = statefulClarificationHop();
+  const deps = { sourceCwd: cwd, callHop: companion.callHop };
+  const [first, repeated] = await Promise.all([
+    startClarification(task, { ...deps, dir: firstDir }),
+    startClarification(task, { ...deps, dir: nextDir }),
+  ]);
+  assert.deepEqual(repeated, first);
+  assert.equal(companion.calls.opens(), 1);
+  assert.equal(companion.calls.appended.length, 2);
+  const decision = { cwd, task, answers: { Q1: { stance: 'assent' as const, answer: 'Use this check' } }, deps };
+  const accepted = await applyAnswers(decision);
+  assert.equal(accepted.outcome, 'contract');
+  await startClarification(task, { ...deps, dir: nextDir });
+  assert.deepEqual(await applyAnswers(decision), accepted);
+  assert.equal(companion.calls.appended.length, 3);
+  await assert.rejects(startClarification({ ...task, acceptance: ['Different'] }, deps), /different clarification seed/);
+  assert.equal(companion.calls.opens(), 1);
+  await assert.rejects(
+    applyAnswers({ ...decision, batch: { ...first, artifactDir: nextDir } }), /different clarification artifact/,
+  );
+});
+
+test('interrupted seeding resumes only identical projected claims', async () => {
+  const cwd = workdir();
+  const task = taskFixture(cwd);
+  const companion = statefulClarificationHop();
+  const firstDir = join(cwd, '.delivery', 'clar', '1');
+  const deps = { sourceCwd: cwd, callHop: companion.callHop, dir: firstDir };
+  companion.interrupt('after');
+  companion.stateAvailable(false);
+  await assert.rejects(startClarification(task, deps), /seeding is pending reconciliation/);
+  companion.stateAvailable(true);
+  const batch = await startClarification(task, { ...deps, dir: join(cwd, '.delivery', 'clar', '2') });
+  assert.equal(batch.artifactDir, firstDir);
+  assert.equal(companion.claims.size, 2);
+  assert.equal(companion.calls.appended.length, 2);
+});
+
+test('legacy batch selection uses round and run number instead of directory touches', () => {
+  const cwd = workdir();
+  const make = (run: number, round: number) => {
+    const artifactDir = join(cwd, '.delivery', 'clar', String(run));
+    mkdirSync(artifactDir, { recursive: true });
+    writeFileSync(clarifyPath(artifactDir), JSON.stringify({ sessionId: 'clarify:clar', round, artifactDir, questions: [] }));
+    return artifactDir;
+  };
+  make(1, 3);
+  const selected = make(2, 3);
+  const touched = make(50, 2);
+  writeFileSync(join(touched, 'unrelated.txt'), 'updates mtime but not clarification progress');
+  assert.equal(readLatestClarify(cwd, 'clar')?.dir, selected);
+});
+
+test('a missing assent retries once, and a durable ACK survives a readiness failure', async () => {
+  const cwd = workdir();
+  const task = taskFixture(cwd, { workflow: 'test_first' });
+  const companion = statefulClarificationHop();
+  const deps = { callHop: companion.callHop, dir: join(cwd, '.delivery', 'clar', '1') };
+  await startClarification(task, deps);
+  const decision = { cwd, task, answers: { Q1: { stance: 'assent' as const, answer: 'Use this check' } }, deps };
+  companion.interrupt('before');
+  const first = await applyAnswers(decision);
+  assert.equal(first.outcome, 'pending');
+  companion.readyAvailable(false);
+  assert.deepEqual(await applyAnswers(decision), first);
+  assert.equal(companion.evidence.size, 1);
+  companion.readyAvailable(true);
+  const settled = await applyAnswers(decision);
+  assert.equal(settled.outcome, 'contract');
+  assert.equal(settled.continuationId, first.continuationId);
+  assert.equal(companion.calls.appended.filter((id) => id.startsWith('evidence:')).length, 2);
+  assert.deepEqual(await applyAnswers(decision), settled);
+});
+
+test('a lost evidence ACK remains pending and a projected divergent amendment conflicts', async () => {
+  for (const stance of ['assent', 'amend'] as const) {
+    const cwd = workdir();
+    const task = taskFixture(cwd, { workflow: 'test_first' });
+    const companion = statefulClarificationHop();
+    const deps = { callHop: companion.callHop, dir: join(cwd, '.delivery', 'clar', '1') };
+    await startClarification(task, deps);
+    const decision = { cwd, task, answers: { Q1: { stance, answer: 'Use this check' } }, deps };
+    companion.interrupt('after');
+    companion.stateAvailable(false);
+    const interrupted = await applyAnswers(decision);
+    assert.equal(interrupted.outcome, 'pending');
+    companion.stateAvailable(true);
+    if (stance === 'assent') {
+      assert.deepEqual(await applyAnswers(decision), interrupted);
+      assert.equal(companion.evidence.size, 1);
+    } else {
+      const amendment = [...companion.claims.values()].find(({ predicate }) => predicate === 'amendment');
+      assert(amendment);
+      const original = amendment.object;
+      amendment.object = { kind: 'value', value: 'Different amendment' };
+      await assert.rejects(applyAnswers(decision), /different claim/);
+      amendment.object = original;
+      const settled = await applyAnswers(decision);
+      assert.equal(settled.outcome, 'contract');
+      assert.equal(settled.continuationId, interrupted.continuationId);
+    }
+    assert.equal(companion.calls.appended.length, 3);
+  }
+});
+
+test('a repeated worker handoff advertises the existing clarification batch across run directories', async () => {
+  const cwd = workdir();
+  const task = taskFixture(cwd, { jev: { mode: 'shadow' }, workflow: 'test_first' });
+  const companion = statefulClarificationHop();
+  const deps = { classify: unclearClassifier, clarify: { hopPath: 'hop.json', callHop: companion.callHop } };
+  const first = await run(task, true, deps);
+  const repeated = await run(task, true, deps);
+  assert.equal(first.status, 'needs_answers');
+  assert.equal(repeated.status, 'needs_answers');
+  assert.notEqual(first.artifactDir, repeated.artifactDir);
+  assert.equal(repeated.clarification.artifactDir, first.artifactDir);
+  assert.deepEqual(repeated.clarification.questions, first.clarification.questions);
+  const decision = { cwd, task, answers: { Q1: { stance: 'assent' as const, answer: 'Use this check' } }, deps: deps.clarify };
+  const accepted = await applyAnswers(decision);
+  assert.equal(accepted.outcome, 'contract');
+  assert.deepEqual(await applyAnswers(decision), accepted);
+  assert.equal(companion.calls.appended.length, 3);
+  assert.equal(companion.calls.opens(), 1);
+  await assert.rejects(
+    applyAnswers({ ...decision, task: { ...task, checks: [{ command: 'different-check' }] } }),
+    /no longer matches its clarification seed/,
+  );
 });
