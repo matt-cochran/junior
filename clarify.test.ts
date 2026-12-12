@@ -960,3 +960,131 @@ test('a repeated worker handoff advertises the existing clarification batch acro
     /no longer matches its clarification seed/,
   );
 });
+
+test('the local Elicitation journal matcher requires one complete, exact event', async () => {
+  const { matchElicitationJournal } = await import('./tools/elicitation-journal.ts');
+  const sessionId = 'clarify:clar';
+  const evidence = {
+    id: 'evidence:clarify:clar/acceptance:0:user_assent:Q1', session_id: sessionId,
+    claim_id: 'clarify:clar/acceptance:0', source_type: 'user_assent', detail: 'Keep the existing check',
+    source: { turn_id: 'test' },
+  };
+  const opened = { type: 'session_opened', session_id: sessionId, coverage_schema: { dimensions: [] } };
+  const event = { type: 'evidence_added', evidence };
+  const lines = (...rows: unknown[]) => Buffer.from(rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+  assert.equal(matchElicitationJournal(lines(opened, event), sessionId, evidence), 'same');
+  assert.equal(matchElicitationJournal(lines(opened, { ...event, evidence: { ...evidence, detail: 'Different' } }), sessionId, evidence), 'conflict');
+  assert.equal(matchElicitationJournal(lines(opened, event, event), sessionId, evidence), 'unavailable');
+  assert.equal(matchElicitationJournal(lines(opened, event).subarray(0, -1), sessionId, evidence), 'unavailable');
+  assert.equal(matchElicitationJournal(lines(opened, event, { type: 'unsupported' }), sessionId, evidence), 'unavailable');
+  assert.equal(matchElicitationJournal(lines({ ...opened, session_id: 'other' }, event), sessionId, evidence), 'unavailable');
+});
+
+test('managed local Hop reconciles a lost evidence ACK and refuses a divergent native event', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { createHash } = await import('node:crypto');
+  const { appendFileSync, rmSync } = await import('node:fs');
+  const dir = workdir();
+  try {
+    const command = join(dir, 'elicitation');
+    // Synthetic managed binary fixture using the same registered spawn, environment and on-disk event layout.
+    writeFileSync(command, String.raw`#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const rl = require('node:readline').createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const req = JSON.parse(line);
+  if (req.id == null) return;
+  const send = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }) + '\n');
+  if (req.method === 'initialize') return send({ protocolVersion: req.params.protocolVersion, capabilities: { tools: {} } });
+  const arg = req.params.arguments;
+  const claim = { id: arg.session_id + '/acceptance:0', session_id: arg.session_id };
+  const native = process.env.ELICITATION_STATE_DIR;
+  const file = path.join(native, arg.session_id + '.jsonl');
+  const name = req.params.name;
+  if (name === 'append') {
+    fs.mkdirSync(native, { recursive: true });
+    const evidence = { ...arg.evidence };
+    if (arg.session_id.endsWith('conflict')) evidence.detail = 'Native text that must remain private';
+    const rows = [
+      { type: 'session_opened', session_id: arg.session_id, coverage_schema: { dimensions: [] } },
+      { type: 'claim_added', claim },
+      { type: 'evidence_added', evidence },
+    ];
+    fs.appendFileSync(file, rows.map(JSON.stringify).join('\n') + (arg.session_id.endsWith('partial') ? '' : '\n'));
+    return send({ isError: true, structuredContent: { error: 'lost acknowledgement' } });
+  }
+  if (name === 'state.get') {
+    const evidence = fs.existsSync(file)
+      ? fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse)
+        .filter((row) => row.type === 'evidence_added').map((row) => row.evidence.id) : [];
+    return send({ structuredContent: { session_id: arg.session_id, claims: [{ ...claim, evidence }] } });
+  }
+  if (name === 'readiness.assess') return send({ structuredContent: { ready: true } });
+  return send({ isError: true });
+});
+`, { mode: 0o700 });
+    const digest = 'sha256:' + createHash('sha256').update(readFileSync(command)).digest('hex');
+    const managedDir = join(dir, '.junior', 'tools');
+    const managedStatePath = join(managedDir, 'installed.json');
+    mkdirSync(managedDir, { recursive: true });
+    writeFileSync(managedStatePath, JSON.stringify({ schemaVersion: 1, tools: {
+      elicitation: { path: command, repo: 'praxec/elicitation', version: '0.1.0', sourceSha: 'test', binaryDigest: digest },
+    } }));
+    const hopPath = join(dir, 'hop.json');
+    initHop(hopPath, { managedStatePath, probeVersion: () => null });
+    const helper = join(dir, 'run.mjs');
+    const moduleUrl = new URL('./clarify.ts', import.meta.url).href;
+    const helperBody = `
+      import { applyAnswers } from ${JSON.stringify(moduleUrl)};
+      import { join } from 'node:path';
+      const cwd = ${JSON.stringify(dir)};
+      const id = process.argv[2];
+      const sessionId = 'clarify:' + id;
+      try {
+        const result = await applyAnswers({
+          cwd, task: { id, cwd, workflow: 'test_first' }, deps: { hopPath: join(cwd, 'hop.json') },
+          batch: {
+            sessionId, round: 1, artifactDir: join(cwd, '.delivery', id, '1'), playbooks: [],
+            questions: [{ id: 'Q1', question: 'Keep the existing check?', claimIds: [sessionId + '/acceptance:0'] }],
+          },
+          answers: { Q1: { stance: 'assent', answer: 'Keep the existing check' } },
+        });
+        console.log(JSON.stringify({ outcome: result.outcome, continuationId: result.continuationId }));
+      } catch (error) {
+        console.log(JSON.stringify({ error: error.message }));
+      }
+    `;
+    writeFileSync(helper, helperBody);
+    const run = (id: string) => {
+      const result = spawnSync(process.execPath, [helper, id], {
+        env: { ...process.env, HOME: dir }, encoding: 'utf8', timeout: 15_000,
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    const first = run('exact');
+    assert.equal(first.outcome, 'contract');
+    assert.deepEqual(run('exact'), first);
+    const output = run('conflict');
+    assert.match(output.error, /different evidence payload/);
+    assert.doesNotMatch(output.error, /Native text|Keep the existing check|\.jsonl/);
+    assert.equal(existsSync(join(dir, '.delivery', 'conflict', '1', 'clarified-contract.json')), false);
+    const pending = run('partial');
+    assert.equal(pending.outcome, 'pending');
+    const partialJournal = join(dir, 'elicitation-state', 'clarify:partial.jsonl');
+    appendFileSync(partialJournal, '\n');
+    const originalHop = readFileSync(hopPath, 'utf8');
+    const changed = JSON.parse(originalHop);
+    changed.projectId = 'another-test-project';
+    writeFileSync(hopPath, JSON.stringify(changed));
+    assert.deepEqual(run('partial'), pending);
+    writeFileSync(hopPath, originalHop);
+    assert.deepEqual(run('partial'), { ...pending, outcome: 'contract' });
+    assert.equal(readFileSync(partialJournal, 'utf8').trim().split('\n').length, 3);
+    const journal = join(dir, 'elicitation-state', 'clarify:exact.jsonl');
+    assert.equal(readFileSync(journal, 'utf8').trim().split('\n').length, 3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

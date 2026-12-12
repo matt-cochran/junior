@@ -28,6 +28,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { callHop } from './tools/tools.ts';
+import { localElicitationJournal, matchLocalElicitationEvidence } from './tools/elicitation-journal.ts';
 import { HopError, sha256Hex, withManifestLock, writeFileAtomic } from './tools/tools-manifest.ts';
 import { canonicalJson } from './matrix-adapters.ts';
 import {
@@ -170,6 +171,7 @@ export interface ClarifyDeps {
 export interface QuestionBatchDeps extends ClarifyDeps {
   round?: number;
   blockers?: string[];
+  journalBinding?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -239,10 +241,16 @@ function hopCaller(deps: ClarifyDeps): { call: typeof callHop; hop: string } | n
   return { call: deps.callHop ?? callHop, hop: deps.hopPath ?? 'hop.json' };
 }
 
-async function elicit(deps: ClarifyDeps, tool: string, args: unknown): Promise<any> {
+async function elicit(deps: ClarifyDeps, tool: string, args: unknown, journalBinding?: string): Promise<any> {
   const caller = hopCaller(deps);
   if (!caller) throw new Error('clarification requires a hop path (task.hopFrom) or an injected callHop');
-  const outcome = await caller.call(caller.hop, 'elicitation', { tool, arguments: args });
+  const journal = journalBinding && !deps.callHop ? localElicitationJournal(caller.hop) : undefined;
+  if (journalBinding && journal?.binding !== journalBinding) {
+    throw new Error('The registered Elicitation session configuration changed.');
+  }
+  const outcome = await caller.call(caller.hop, 'elicitation', {
+    tool, arguments: args, ...(journal ? { expectedRevision: journal.revision } : {}),
+  });
   if (!outcome.ok) {
     throw new Error(`elicitation ${tool} failed: ${outcome.error?.message ?? outcome.note ?? 'unknown error'}`);
   }
@@ -521,8 +529,8 @@ function writeClarifyArtifacts(dir: string, batch: ClarifyBatch): void {
  */
 export async function questionBatch(sessionId: string, deps: QuestionBatchDeps = {}): Promise<ClarifyBatch> {
   const max = deps.maxQuestions ?? MAX_CLARIFY_QUESTIONS;
-  const nextResult = await elicit(deps, 'question.next', { session_id: sessionId });
-  const state = await elicit(deps, 'state.get', { session_id: sessionId });
+  const nextResult = await elicit(deps, 'question.next', { session_id: sessionId }, deps.journalBinding);
+  const state = await elicit(deps, 'state.get', { session_id: sessionId }, deps.journalBinding);
   const claims = stateClaims(state);
   const ranked: Array<Record<string, any>> = [];
   const top = topSignal(nextResult);
@@ -599,24 +607,42 @@ function projectedAppend(claims: Array<Record<string, any>>, payload: AppendPayl
   return claims.some(({ evidence }) => evidence.includes(payload.evidence.id)) ? 'unknown' : 'missing';
 }
 
+function clarificationJournalBinding(deps: ClarifyDeps): string | undefined {
+  return !deps.callHop && deps.hopPath ? localElicitationJournal(deps.hopPath)?.binding : undefined;
+}
+
 async function appendClarification(
-  deps: ClarifyDeps, payload: AppendPayload, recovering: boolean, initial?: Array<Record<string, any>>,
+  deps: ClarifyDeps, payload: AppendPayload, recovering: boolean,
+  initial?: Array<Record<string, any>>, journalBinding?: string,
 ): Promise<void> {
   const inspect = async () => projectedClaims(
-    await elicit(deps, 'state.get', { session_id: payload.session_id }), payload.session_id);
-  const claims = initial ?? (recovering ? await inspect() : undefined);
+    await elicit(deps, 'state.get', { session_id: payload.session_id }, journalBinding), payload.session_id);
+  const reconcileEvidence = async () => {
+    if (payload.variant !== 'add_evidence' || !journalBinding || deps.callHop || !deps.hopPath) return false;
+    const found = await matchLocalElicitationEvidence(deps.hopPath, journalBinding, payload.session_id, payload.evidence);
+    if (found === 'conflict') {
+      throw new ClarificationConflict('Elicitation already has a different evidence payload under this clarification identity.');
+    }
+    return found === 'same';
+  };
+  const claims = initial ?? (recovering ? await inspect().catch(() => undefined) : undefined);
   if (claims) {
     const disposition = projectedAppend(claims, payload);
     if (disposition === 'same') return;
-    if (disposition === 'unknown') throw new UnverifiedClarificationEvidence('The existing Elicitation evidence cannot be matched to the proposed payload.');
+    if (disposition === 'unknown') {
+      if (await reconcileEvidence()) return;
+      throw new UnverifiedClarificationEvidence('The existing Elicitation evidence cannot be matched to the proposed payload.');
+    }
   } else if (recovering) {
+    if (await reconcileEvidence()) return;
     throw new Error('Elicitation did not return authoritative clarification state.');
   }
   try {
-    await elicit(deps, 'append', payload);
+    await elicit(deps, 'append', payload, journalBinding);
   } catch (error) {
     const current = await inspect().catch(() => undefined);
     if (current && projectedAppend(current, payload) === 'same') return;
+    if (await reconcileEvidence()) return;
     throw error;
   }
 }
@@ -637,7 +663,7 @@ function clarificationSeedDigest(task: any, seed: Seed): string {
   }));
 }
 
-type StartReceipt = { digest: string; discoveryDigest?: string; artifactDir: string | null; acknowledged: string[]; completed: boolean };
+type StartReceipt = { digest: string; journalBinding?: string; discoveryDigest?: string; artifactDir: string | null; acknowledged: string[]; completed: boolean };
 
 /** Open or resume the same project-local session and present its current batch. */
 export async function startClarification(task: any, deps: ClarifyDeps = {}): Promise<ClarifyBatch> {
@@ -667,12 +693,12 @@ export async function startClarification(task: any, deps: ClarifyDeps = {}): Pro
       throw new ClarificationConflict('The discovery evidence changed during clarification seeding.');
     }
     const receipt: StartReceipt = existing ?? {
-      digest, discoveryDigest, artifactDir: artifactDir ? resolve(artifactDir) : null, acknowledged: [], completed: false,
+      digest, discoveryDigest, journalBinding: clarificationJournalBinding(deps), artifactDir: artifactDir ? resolve(artifactDir) : null, acknowledged: [], completed: false,
     };
     const save = () => writeFileAtomic(startPath, JSON.stringify(receipt), { mode: 0o600 });
     save();
     let opened: unknown;
-    try { opened = await elicit(deps, 'session.open', seed.sessionOpen); }
+    try { opened = await elicit(deps, 'session.open', seed.sessionOpen, receipt.journalBinding); }
     catch (error) {
       if (existing) throw new ClarificationConflict('Clarification seeding is pending reconciliation with Elicitation.');
       throw error;
@@ -690,7 +716,7 @@ export async function startClarification(task: any, deps: ClarifyDeps = {}): Pro
       const hash = sha256Hex(canonicalJson(payload));
       if (receipt.acknowledged.includes(hash)) continue;
       try {
-        await appendClarification(deps, payload, Boolean(existing), payload.variant === 'add_claim' ? claims : undefined);
+        await appendClarification(deps, payload, Boolean(existing), payload.variant === 'add_claim' ? claims : undefined, receipt.journalBinding);
       } catch (error) {
         if (error instanceof ClarificationConflict) throw error;
         throw new ClarificationConflict('Clarification seeding is pending reconciliation with Elicitation.');
@@ -699,7 +725,7 @@ export async function startClarification(task: any, deps: ClarifyDeps = {}): Pro
       save();
     }
     const saved = artifactDir ? readSavedBatch(artifactDir, sessionId) : null;
-    const result = saved ?? await questionBatch(sessionId, { ...deps, dir: receipt.artifactDir ?? undefined, round: 1 })
+    const result = saved ?? await questionBatch(sessionId, { ...deps, dir: receipt.artifactDir ?? undefined, round: 1, journalBinding: receipt.journalBinding })
       .catch(() => { throw new ClarificationConflict('Clarification was seeded but its question batch could not be confirmed.'); });
     receipt.completed = true;
     save();
@@ -916,7 +942,7 @@ type StoredClarification =
   | Exclude<AcceptedClarification, { outcome: 'contract' }>
   | (Omit<Extract<AcceptedClarification, { outcome: 'contract' }>, 'contract'> & { contractDigest: string });
 type ClarificationReceipt =
-  | (ReceiptBinding & { status: 'pending'; continuationId: string; batch?: ClarifyBatch; acknowledged?: string[] })
+  | (ReceiptBinding & { status: 'pending'; continuationId: string; journalBinding?: string; batch?: ClarifyBatch; acknowledged?: string[] })
   | (ReceiptBinding & { status: 'accepted'; result: StoredClarification });
 
 function readClarificationReceipt(path: string, sessionId: string, round: number): ClarificationReceipt | undefined {
@@ -1072,7 +1098,7 @@ async function applyLockedAnswers(options: ApplyAnswersOptions): Promise<Clarify
   }
   const pending: Extract<ClarificationReceipt, { status: 'pending' }> = recorded ?? {
     status: 'pending', digest, continuationId: randomUUID(), sessionId, round: decisionRound,
-    batch: decisionBatch, acknowledged: [],
+    batch: decisionBatch, acknowledged: [], journalBinding: clarificationJournalBinding(deps),
   };
   const savePending = () => writeFileAtomic(receiptPath(decisionRound), JSON.stringify(pending), { mode: 0o600 });
   savePending();
@@ -1085,13 +1111,13 @@ async function applyLockedAnswers(options: ApplyAnswersOptions): Promise<Clarify
       if (!payload) continue;
       const hash = sha256Hex(canonicalJson(payload));
       if (acknowledgements.includes(hash)) continue;
-      await appendClarification(deps, payload, Boolean(recorded));
+      await appendClarification(deps, payload, Boolean(recorded), undefined, pending.journalBinding);
       acknowledgements.push(hash);
       pending.acknowledged = acknowledgements;
       savePending();
     }
     const result: AcceptedClarification = {
-      ...await continueClarification(options, decisionBatch, deps),
+      ...await continueClarification(options, decisionBatch, deps, pending.journalBinding),
       continuationId: pending.continuationId,
     };
     const receipt: ClarificationReceipt = {
@@ -1110,6 +1136,7 @@ async function continueClarification(
   options: ApplyAnswersOptions,
   batch: ClarifyBatch,
   deps: ClarifyDeps,
+  journalBinding?: string,
 ): Promise<ClarifyResult> {
   const { cwd, task } = options;
   const { sessionId } = batch;
@@ -1118,7 +1145,7 @@ async function continueClarification(
     ? recordClarifiedLines(deps.dir as string, clarifiedLines(batch, options.answers ?? {}))
     : [];
 
-  const readiness = await elicit(deps, 'readiness.assess', { session_id: sessionId });
+  const readiness = await elicit(deps, 'readiness.assess', { session_id: sessionId }, journalBinding);
   const ready = readiness?.ready === true;
   const blockers = asArray(readiness?.blockers).map(text).filter(Boolean);
   const round = batch.round ?? 1;
@@ -1131,7 +1158,7 @@ async function continueClarification(
       writeFileAtomic(contractPath, `${JSON.stringify(contract, null, 2)}\n`, { mode: 0o600 });
       return { outcome: 'contract', sessionId, round, spec: null, contract, contractPath };
     }
-    const exported = await elicit(deps, 'spec.export', { session_id: sessionId });
+    const exported = await elicit(deps, 'spec.export', { session_id: sessionId }, journalBinding);
     const spec = isRecord(exported) && 'spec' in exported ? exported.spec : exported;
     if (isPlanSized(deps.playbooks ?? [])) {
       const plan = buildPlanFromSpec(spec);
@@ -1152,6 +1179,7 @@ async function continueClarification(
     return questionBatch(sessionId, {
       ...deps,
       round: round + 1,
+      journalBinding,
       blockers,
       playbooks: deps.playbooks ?? [],
     });
