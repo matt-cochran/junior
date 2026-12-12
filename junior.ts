@@ -37,9 +37,7 @@ function usage(): string {
   '  compact [--json] [--max-chars N] [--hop <hop.json>] [--capture] [--cursor]   print the session-start context block; --capture reads hook input on stdin; --cursor emits Cursor sessionStart JSON',
   '  note    add <text...> [--kind <kind>] | list [--json] | done|promote|dismiss <id>   manage local session notes; fmeca propose-verified <result.json|run id>   print verified-mitigation proposals',
   '  prune   [--older-than 24h] [--keep-last N] [--dry-run]   remove inactive clean retained worktrees; setup [--harness H] [--hop F] [--yes] [--dry-run] [--context-hooks [--scope local|project] [--remove]]',
-  '  init [--no-install] [--no-companions] [--target ...] | update [--target ...] [--with-triz]   set up or update Junior, tools, companions and skills',
-  '  operations list|describe|validate|recover|help|plan|execute|serve   discover and use AX guidance and hosted operations',
-  '  feedback record|drain   queue structured AX observations and deliver them using a configured MCP bridge',
+  '  init [--no-install] [--no-companions] [--target ...] | update [--target ...] [--with-triz]   set up or update Junior, tools and skills; operations --help (AX guidance and execution); feedback --help (AX observations)',
  ].join('\n');
 }
 
