@@ -2,7 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { PlaybookRefusal, runApprovedStep, type PlaybookExecutionHost, type StepRequest } from './playbook-runner.ts';
 import { planStep, readApprovedBundle, type ApprovedBundle, type PlanContext } from './playbooks.ts';
-import { localAgentHelp, type HelpQuery } from './help.ts';
+import { agentHelp, localAgentHelp, type AgentHelpOptions, type HelpQuery } from './help.ts';
+import { loadRemoteHelpProvider } from './help-host-config.ts';
 
 export interface HostedPlaybooks { bundle: ApprovedBundle; host: PlaybookExecutionHost }
 
@@ -234,10 +235,19 @@ export function callServedOperation(tool: string, args: unknown, bundle?: Approv
   return { ok: false, error: operationError('not_found') };
 }
 
+async function searchHelpOperation(
+  args: unknown, bundle: ApprovedBundle, remote: AgentHelpOptions['remote'],
+): Promise<ServedOperationOutcome> {
+  const invalid = validateOperationArguments(HELP_OPERATION, args);
+  if (invalid) return { ok: false, error: invalid };
+  return { ok: true, value: { ...await agentHelp(args as HelpQuery, remote ? { bundle, remote } : { bundle }) } };
+}
+
 interface OperationStdioIo { readLine(): Promise<string | null>; writeLine(line: string): void }
 
 export async function serveOperationToolsStdio(
   io: OperationStdioIo, bundle?: ApprovedBundle, host?: PlaybookExecutionHost, receipts?: ClarificationReceiptHost,
+  remoteHelp?: AgentHelpOptions['remote'],
 ): Promise<void> {
   const execution = bundle && host ? { bundle, host } : undefined;
   const catalog = servedOperationTools(bundle, Boolean(execution), Boolean(receipts));
@@ -265,9 +275,11 @@ export async function serveOperationToolsStdio(
         ? await callClarificationReceipt(message.params.arguments ?? {}, receipts)
         : execution && message.params.name === EXECUTE_OPERATION.tool
           ? await callPlaybook(message.params.arguments, execution)
-          : typeof message.params.name === 'string'
-            ? callServedOperation(message.params.name, message.params.arguments ?? {}, bundle, catalog)
-            : { ok: false as const, error: operationError('invalid_parameters') };
+          : bundle && message.params.name === HELP_OPERATION.tool
+            ? await searchHelpOperation(message.params.arguments ?? {}, bundle, remoteHelp)
+            : typeof message.params.name === 'string'
+              ? callServedOperation(message.params.name, message.params.arguments ?? {}, bundle, catalog)
+              : { ok: false as const, error: operationError('invalid_parameters') };
       const structuredContent = outcome.ok ? outcome.value : outcome.error;
       reply({ result: { isError: !outcome.ok, structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }] } });
     } else {
@@ -348,7 +360,12 @@ export async function runOperationsCommand(
         || rest.length > (command === 'serve' ? 2 : 3) || command === 'plan' && rest.length !== 3) return invalid();
     try { bundle = readApprovedBundle(JSON.parse(await readFile(rest[1], 'utf8'))); }
     catch { return invalid(); }
-    if (command === 'help') return output(callServedOperation('junior.help.search', rest[2] ? { text: rest[2] } : {}, bundle));
+    if (command === 'help') {
+      let remote: AgentHelpOptions['remote'];
+      try { remote = await loadRemoteHelpProvider(process.env); }
+      catch { io.err(JSON.stringify({ error: 'help_host_configuration_unavailable' })); return 2; }
+      return output(await searchHelpOperation(rest[2] ? { text: rest[2] } : {}, bundle, remote));
+    }
     if (command === 'plan') {
       let parsed: unknown;
       try { parsed = JSON.parse(rest[2] ?? ''); }
@@ -375,13 +392,17 @@ export async function runOperationsCommand(
   let receipts: ClarificationReceiptHost | undefined;
   try { receipts = await loadClarificationReceiptHost(process.env); }
   catch { io.err('Invalid clarification receipt host configuration.'); return 2; }
+  const helpBundle = bundle ?? execution?.bundle;
+  let remote: AgentHelpOptions['remote'];
+  try { if (helpBundle) remote = await loadRemoteHelpProvider(process.env); }
+  catch { io.err(JSON.stringify({ error: 'help_host_configuration_unavailable' })); return 2; }
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const lines = input[Symbol.asyncIterator]();
   try {
     await serveOperationToolsStdio({
       readLine: async () => { const result = await lines.next(); return result.done ? null : result.value; },
       writeLine: io.out,
-    }, bundle ?? execution?.bundle, execution?.host, receipts);
+    }, helpBundle, execution?.host, receipts, remote);
   } finally {
     input.close();
   }

@@ -78,7 +78,7 @@ export interface AgentHelpOptions {
   /** The locally available approved bundle; help works from this offline. */
   bundle: ApprovedBundle;
   /** Optional approved remote source; a failure degrades to the local bundle. */
-  remote?: () => Promise<unknown>;
+  remote?: (signal: AbortSignal) => Promise<unknown>;
   timeoutMs?: number;
 }
 
@@ -142,10 +142,14 @@ export async function agentHelp(query: HelpQuery, options: AgentHelpOptions): Pr
   const local = localAgentHelp(query, options.bundle);
   if (!options.remote) return local;
   let timer: ClockTimer | undefined;
+  const abort = new AbortController();
   try {
-    const remote = options.remote();
+    const remote = options.remote(abort.signal);
     const deadline = new Promise<never>((_, reject) => {
-      timer = systemClock.setTimeout(() => reject(new Error('remote help unavailable')), options.timeoutMs ?? 5000);
+      timer = systemClock.setTimeout(() => {
+        reject(new Error('remote help unavailable'));
+        abort.abort();
+      }, options.timeoutMs ?? 5000);
     });
     const approved = readApprovedBundle(await Promise.race([remote, deadline]));
     const remoteEntries = searchHelp(query, approved.playbooks);

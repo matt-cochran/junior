@@ -75,3 +75,108 @@ test('remote errors preserve offline guidance and omit provider details', async 
   assert.deepEqual(result.entries, []);
   assert.doesNotMatch(JSON.stringify(result), /credential/);
 });
+
+test('CLI and stdio MCP use the same startup remote provider and approved offline fallback', async () => {
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const { openMcpSession } = await import('../tools/tools-mcp.ts');
+  const { approvedPlaybookHash, readApprovedBundle } = await import('./playbooks.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'junior-help-provider-'));
+  try {
+    const makePlaybook = (title: string) => {
+      const playbook: import('./playbooks.ts').ExecutablePlaybook = {
+        id: 'checkout', title, version: '1.0.0',
+        approval: { status: 'approved', approvedBy: 'owner', approvedAt: '2026-12-11', contentHash: '' },
+        steps: [{
+          id: 'review', title, expectedState: 'reviewed', requiresHumanApproval: true,
+          branches: [], alternatives: [], recovery: [], prerequisites: [],
+          operation: { operationId: 'checkout.review', type: 'read', authorityRef: 'checkout:read',
+            requiresHumanApproval: true, bindings: [],
+            bounds: { maxItems: 1, maxBytes: 64, allowedPosts: [], requiresDryRun: false } },
+          doneCheck: { id: 'checked', description: 'Confirm checkout state', predicate: { field: 'checked', present: true } },
+        }],
+      };
+      playbook.approval.contentHash = approvedPlaybookHash(playbook);
+      return playbook;
+    };
+    const catalog = (playbook: ReturnType<typeof makePlaybook>) => ({
+      kind: 'jevitate.approved-playbooks',
+      extensions: { ax: { version: 1, requiredCapabilities: ['playbooks'], playbooks: [playbook] } },
+    });
+    const localPath = join(dir, 'local.json');
+    const remotePath = join(dir, 'remote.json');
+    const modulePath = join(dir, 'help.mjs');
+    const local = catalog(makePlaybook('Local approved help'));
+    assert.equal(readApprovedBundle(local).playbooks.length, 1);
+    await writeFile(localPath, JSON.stringify(local));
+    await writeFile(remotePath, JSON.stringify(catalog(makePlaybook('Remote approved help'))));
+    await writeFile(modulePath, `
+      import { readFile } from 'node:fs/promises';
+      export async function loadApprovedHelp(signal) {
+        return JSON.parse(await readFile(${JSON.stringify(remotePath)}, { encoding: 'utf8', signal }));
+      }
+    `);
+    const env: NodeJS.ProcessEnv = { ...process.env, JUNIOR_HELP_HOST_MODULE: modulePath };
+    delete env.JUNIOR_PLAYBOOK_HOST_MODULE;
+    delete env.JUNIOR_PLAYBOOK_APPROVED_BUNDLE;
+    delete env.JUNIOR_CLARIFICATION_HOST_MODULE;
+    delete env.JUNIOR_CLARIFICATION_RECEIPT_ASSIGNMENT;
+    const source = join(import.meta.dirname, '..', 'junior.ts');
+    const cli = () => JSON.parse(execFileSync(process.execPath, [source, 'operations', 'help', '--help-bundle', localPath],
+      { env, encoding: 'utf8', timeout: 10000 }));
+    const remote = cli();
+    assert.equal(remote.mode, 'remote');
+    assert.equal(remote.entries[0].title, 'Remote approved help');
+    assert.deepEqual(remote.entries[0].execution, { approved: false, authorizedBy: 'execution-host' });
+
+    const session = await openMcpSession({
+      command: process.execPath,
+      args: [source, 'operations', 'serve', '--help-bundle', localPath], env, timeoutMs: 10000,
+    });
+    try {
+      const name = 'junior.help.search';
+      const live = await session.call([{ name, arguments: {} }]);
+      assert.equal(live.isError, false);
+      assert.deepEqual(live.value, remote);
+      const disallowed = await session.call([{ name, arguments: { url: 'https://example.invalid' } }]);
+      assert.equal(disallowed.isError, true);
+      assert.equal((disallowed.value as { code: string }).code, 'invalid_parameters');
+
+      const corrupted = makePlaybook('Approved before tampering');
+      corrupted.steps[0]!.title = 'Untrusted content';
+      await writeFile(remotePath, JSON.stringify(catalog(corrupted)));
+      const offline = cli();
+      assert.equal(offline.mode, 'offline');
+      assert.equal(offline.degraded, true);
+      assert.equal(offline.entries[0].title, 'Local approved help');
+      assert.doesNotMatch(JSON.stringify(offline), /Untrusted content|hash|remote\.json/);
+      const fallback = await session.call([{ name, arguments: {} }]);
+      assert.equal(fallback.isError, false);
+      assert.deepEqual(fallback.value, offline);
+    } finally {
+      await session.close();
+    }
+    delete env.JUNIOR_HELP_HOST_MODULE;
+    assert.equal(cli().mode, 'local');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a timed-out remote provider gets cancellation and serves local help', async () => {
+  const bundle: ApprovedBundle = { extensionVersion: '1.0.0', contentHash: 'test', playbooks: [],
+    excludedDrafts: 0, excludedRuntimeEvents: 0 };
+  let signal: AbortSignal | undefined;
+  const result = await agentHelp({}, {
+    bundle, timeoutMs: 10,
+    remote: async (current) => {
+      signal = current;
+      return new Promise<never>(() => {});
+    },
+  });
+  assert.equal(signal?.aborted, true);
+  assert.equal(result.mode, 'offline');
+  assert.equal(result.degraded, true);
+});
