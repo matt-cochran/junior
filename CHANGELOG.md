@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The Junior skill's planning route starts from cpm-planner's contracts-first batch template, routes work to Junior only when its levelled free float (not total float) covers the added time plus the worker pool's queue delay and never on a near-critical path, requires rooted file claims and `consumes` that name a producer's artifact, keeps the graph a DAG, and gives hot registration rows to the contract or append claims instead of ordering edges (#352).
+
 ## [0.26.0] - 2026-12-12
 
 ### Added
