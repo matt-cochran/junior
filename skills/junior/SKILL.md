@@ -65,7 +65,8 @@ the elicitation skill's "`append` payloads" section).
    cpm-planner `deliverable-cpm` skill: frontier design and frozen contracts,
    parallel lanes into one integration branch, one seam check per seam, an
    order-free fan-in, one remote build/test gate, one PR. Route a deliverable to
-   Junior only when its levelled float exceeds the worker pool's queue delay.
+   Junior only when its levelled free float (not total float) covers the added
+   time plus the worker pool's queue delay, never on a near-critical path.
    Every coding deliverable lists the repo-relative files it writes (no `[]`, no
    fragments such as `hooks/**`, no whole-project directories); every `consumes`
    names a file, type or decision the producer owns; the graph is a DAG. Never
