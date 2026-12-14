@@ -61,7 +61,17 @@ the elicitation skill's "`append` payloads" section).
 
 1. `junior doctor` to confirm readiness.
 2. Write `.cpm-planner/plans/<name>/main.json` with deliverables, `owned_files`
-   and prerequisites.
+   and prerequisites. Start from the contracts-first batch template in the
+   cpm-planner `deliverable-cpm` skill: frontier design and frozen contracts,
+   parallel lanes into one integration branch, one seam check per seam, an
+   order-free fan-in, one remote build/test gate, one PR. Route a deliverable to
+   Junior only when its levelled float exceeds the worker pool's queue delay.
+   Every coding deliverable lists the repo-relative files it writes (no `[]`, no
+   fragments such as `hooks/**`, no whole-project directories); every `consumes`
+   names a file, type or decision the producer owns; the graph is a DAG. Never
+   turn a planning document's "depends on" column into edges without checking
+   each against the producer's files, and vet every active plan line before
+   syncing (`deliverable-cpm`, "Vet before you lint").
 3. `junior tools call cpm plan.lint path=.cpm-planner/plans/<name>/main.json`.
 4. `junior tools call cpm plan.sync path=.cpm-planner/plans/<name>/main.json`.
 5. `junior plan check <plan.json>` to split it into handoff-sized deliverables and safe parallel cohorts; add `--jev` for a paid plan-time clarity report.
@@ -431,9 +441,11 @@ result; a failure exits 1; `--full` prints the envelope:
    Shape the plan for Junior with `junior plan check <plan.json>`: one
    handoff-sized deliverable each, disjoint `owned_files` for parallel cohorts,
    explicit `consumes` text for interfaces, and `metadata.junior`
-   acceptance/checks. Its `cohorts` are the safe parallel sets; keep hot
+   acceptance/checks. Its `cohorts` are the safe parallel sets; give rows in hot
    registration files (`package.json`, `package-lock.json`, `scripts/build.mjs`,
-   `CHANGELOG.md`, `README.md`) in one final deliverable. Write skeletons with
+   `CHANGELOG.md`, `README.md`) to the contract deliverable or to
+   `{path, mode: "append"}` claims, never to ordering edges, and fan in as one
+   order-free union, not a caravan (`deliverable-cpm`, "Fan-out and fan-in"). Write skeletons with
    `junior plan contracts <plan.json> --out <dir>`; they omit `provider`/`model`
    so routing applies. Manager-owned review/verify steps stay outside cohorts.
 2. Risk: an FMECA session (`session.open`, `append`), then `risk.next` and
