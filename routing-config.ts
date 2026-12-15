@@ -1,3 +1,4 @@
+import { resolveOpenRouterApiBase } from './openrouter-endpoint.ts';
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {configWritePath, LOCAL_CONFIG_FILE, readProjectConfig} from './project-config.ts';
@@ -116,8 +117,8 @@ export function inspectCallRouting(cwd: string, env: NodeJS.ProcessEnv = process
   if (!policy && model.provider === 'openrouter') warnings.push('No Junior project data policy is configured; OpenRouter account settings still apply.');
   return {
     configPath: join(root, 'delivery.config.json'),
-    coding: {provider: model.provider, model: model.model, selection: model.source, modelRouting: model.routing, via: model.provider === 'openrouter' ? 'openrouter' : 'pi-provider', endpoint: model.provider === 'openrouter' ? `${GATEWAYS.openrouter.baseUrl}/v1/chat/completions` : null, upstream: model.provider === 'openrouter' ? 'OpenRouter selects upstream providers subject to account settings and Junior request policy; actual provider is not verified offline.' : 'Pi resolves this provider and its endpoint; the destination is not verified offline.'},
-    jev: {provider: selected, candidate, resolved, status: resolved ? 'resolved' : 'blocked', model: gateway.jevModel, endpoint: `${gateway.baseUrl}/v1/systemone`, transport: candidate === 'typesafe' ? 'direct-http' : 'pi-openrouter', keySource: keySource(candidate, env), fallbackAllowed: selected === 'auto', ...(error ? {error} : {})},
+    coding: {provider: model.provider, model: model.model, selection: model.source, modelRouting: model.routing, via: model.provider === 'openrouter' ? 'openrouter' : 'pi-provider', endpoint: model.provider === 'openrouter' ? `${resolveOpenRouterApiBase(env)}/chat/completions` : null, upstream: model.provider === 'openrouter' ? 'OpenRouter selects upstream providers subject to account settings and Junior request policy; actual provider is not verified offline.' : 'Pi resolves this provider and its endpoint; the destination is not verified offline.'},
+    jev: {provider: selected, candidate, resolved, status: resolved ? 'resolved' : 'blocked', model: gateway.jevModel, endpoint: candidate === 'openrouter' ? `${resolveOpenRouterApiBase(env)}/systemone` : `${gateway.baseUrl}/v1/systemone`, transport: candidate === 'typesafe' ? 'direct-http' : 'pi-openrouter', keySource: keySource(candidate, env), fallbackAllowed: selected === 'auto', ...(error ? {error} : {})},
     projectDataPolicy: policy,
     accountSettings: {verified: false, scope: 'Account-wide OpenRouter settings affect all OpenRouter usage on that account.', link: 'https://openrouter.ai/settings/privacy'},
     warnings,

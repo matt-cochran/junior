@@ -1,3 +1,4 @@
+import { resolveOpenRouterApiBase } from './openrouter-endpoint.ts';
 // ---------------------------------------------------------------------------
 // Pre-compact capture (ADR-0010 R4-R6).
 //
@@ -264,7 +265,7 @@ async function defaultCallModel(req: {
   timeoutMs: number;
   apiKey: string;
 }): Promise<{ content: string; usage?: unknown }> {
-  const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+  const response = await fetch(`${resolveOpenRouterApiBase()}/chat/completions`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${req.apiKey}`,

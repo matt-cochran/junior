@@ -1,3 +1,4 @@
+import { resolveOpenRouterApiBase } from './openrouter-endpoint.ts';
 import { readFileSync, realpathSync } from 'node:fs';
 import { readProjectConfig } from './project-config.ts';
 import { validateMachineConfig } from './admission.ts';
@@ -116,9 +117,9 @@ export type ResolvedContextEntry = { path:string; start?:number; end?:number; te
 /** Known public destinations for the providers Junior can hand off to. An
  * unknown custom provider keeps its configured provider name as the
  * destination rather than inventing a URL. */
-export function externalContextDestination(provider:string):string {
+export function externalContextDestination(provider:string, env?:NodeJS.ProcessEnv):string {
+ if (provider === 'openrouter') return resolveOpenRouterApiBase(env);
  const destinations:Record<string,string>={
-  openrouter:'https://openrouter.ai/api/v1',
   typesafe:'https://typesafe.ai/api/v1',
   openai:'https://api.openai.com/v1',
   anthropic:'https://api.anthropic.com/v1',
@@ -192,25 +193,25 @@ function projectConfigConsent(cwd:string, provider:string):{granted:boolean; sou
  return {granted:false,source:null,token:null,reason:'project consent config does not authorize this provider'};
 }
 
-export function resolveExternalContextAuthorization(t:any, cwd:string, provider:string):ExternalContextAuthorization {
+export function resolveExternalContextAuthorization(t:any, cwd:string, provider:string, env?:NodeJS.ProcessEnv):ExternalContextAuthorization {
  const candidates:any[]=[t?.externalContextConsent,t?.externalProviderConsent,t?.approveExternalContext,t?.externalContextAuthorization,t?.externalContextApproved,t?.externalConsent,t?.consentExternalContext];
  for (const value of candidates) {
   if (value === true) return { required:true, granted:true, source:'run', token:null, reason:'explicit run consent flag' };
   if (typeof value === 'string' && value.trim()) {
    const token=value.trim();
-   if (verifyExternalContextConsentToken(cwd,provider,token)) return { required:true, granted:true, source:'run', token, reason:'explicit run consent token matched the provider and project' };
+   if (verifyExternalContextConsentToken(cwd,provider,token,env)) return { required:true, granted:true, source:'run', token, reason:'explicit run consent token matched the provider and project' };
    if (token === provider) return { required:true, granted:true, source:'run', token, reason:'explicit run consent names the provider' };
    return { required:true, granted:false, source:null, token:null, reason:'the run consent token is not bound to this provider and project' };
   }
   if (value && typeof value === 'object' && !Array.isArray(value)) {
    const v:any=value;
    if (v.provider && v.provider !== provider) continue;
-   if (typeof v.token === 'string' && v.token.trim()) return resolveExternalContextAuthorization({externalContextConsent:v.token},cwd,provider);
+   if (typeof v.token === 'string' && v.token.trim()) return resolveExternalContextAuthorization({externalContextConsent:v.token},cwd,provider,env);
    if (v.granted === true || v.consent === true) return { required:true, granted:true, source:'run', token:null, reason:'explicit run consent object' };
    return { required:true, granted:false, source:null, token:null, reason:'the run consent object does not grant consent' };
   }
  }
- const project=readExternalContextConsent(cwd, provider);
+ const project=readExternalContextConsent(cwd, provider, {env});
  if (project.granted) return { required:true, granted:true, source:project.source === 'repo' ? 'repo' : 'project', token:project.token, reason:project.source === 'repo' ? 'recorded repository consent for this provider' : 'recorded project consent for this provider' };
  const configured=projectConfigConsent(cwd, provider);
  if (configured.granted) return { required:true, granted:true, source:'project', token:configured.token, reason:configured.reason };
@@ -221,16 +222,17 @@ export function resolveExternalContextAuthorization(t:any, cwd:string, provider:
 export function buildExternalContextPreflight(t:any, cwd:string, requested:{provider:string;model:string}, deps:{env?:NodeJS.ProcessEnv}={}):any {
  const files=externalContextFiles(t);
  const credential=externalContextCredentialSource(requested.provider, deps.env ? {env:deps.env} : {});
- const authorization=resolveExternalContextAuthorization(t,cwd,requested.provider);
+ const authorization=resolveExternalContextAuthorization(t,cwd,requested.provider,deps.env);
+ const destination=externalContextDestination(requested.provider,deps.env);
  const possible=externalContextRequired(requested.provider);
  return {
   schemaVersion:1,
   provider:requested.provider,
-  destination:externalContextDestination(requested.provider),
+  destination,
   model:requested.model,
   credential:{ category:credential.category, source:credential.name },
   scope:{ files, context:files.filter((f)=>Array.isArray(t?.context) && t.context.some((e:any)=>e?.path===f)), readScope:Array.isArray(t?.readScope?.paths)?[...t.readScope.paths]:[], owned:Array.isArray(t?.scope?.owned)?t.scope.owned.map((e:any)=>typeof e==='string'?e:e?.path).filter(Boolean):[], entries:Array.isArray(t?.context)?t.context.length:0 },
-  egress:{ possible, sourceTextMayTransmit:possible, reason:possible ? `source/context selected by the contract may be sent to ${requested.provider} at ${externalContextDestination(requested.provider)}` : 'the configured provider is local; no external egress is expected' },
+  egress:{ possible, sourceTextMayTransmit:possible, reason:possible ? `source/context selected by the contract may be sent to ${requested.provider} at ${destination}` : 'the configured provider is local; no external egress is expected' },
   authorization,
  };
 }

@@ -1,3 +1,4 @@
+import { DEFAULT_OPENROUTER_API_BASE, resolveOpenRouterApiBase } from './openrouter-endpoint.ts';
 import { readFileSync } from 'node:fs';
 import { runSync } from './spawn-sync.ts';
 import { createHash } from 'node:crypto';
@@ -582,13 +583,14 @@ export async function resolveOpenRouterKey():Promise<string|null> {
  * `modelRegistry.classify` with normal Pi AuthStorage; the classifier makes no
  * premium chat call. If the catalog lacks the entry, an explicit
  * `{ provider, id }` model is supplied (classify uses only those fields). */
-export async function createPiClassifier(modelDef:{provider:string;id:string} = DEFAULT_JEV):Promise<GateClassifier> {
+export async function createPiClassifier(modelDef:{provider:string;id:string;baseUrl?:string} = DEFAULT_JEV):Promise<GateClassifier> {
  const sdk = await loadPiSdk();
  const runtime = await sdk.ModelRuntime.create();
  const registry = new sdk.ModelRegistry(runtime);
  const { model, explicit } = resolveClassifierModel(registry, modelDef);
+ const requestModel = modelDef.baseUrl === undefined ? model : { ...model, baseUrl: modelDef.baseUrl };
  const classifier:GateClassifier = async (context, options) => {
-  const result:any = await registry.classify(model, context, options);
+  const result:any = await registry.classify(requestModel, context, options);
   return { ...result, explicitModel: explicit };
  };
  (classifier as any).explicitModel = explicit;
@@ -700,11 +702,12 @@ export async function createJevClassifier(
   return { classify: budgetedClassifier(raw, kind, model, capabilities, deps), gateway: kind, model, capabilities };
  };
  if (!gw) {
-  const raw = await (deps.pi ?? createPiClassifier)({ provider: DEFAULT_JEV.provider, id: DEFAULT_JEV.id });
+  const baseUrl = resolveOpenRouterApiBase(deps.gateway?.env);
+  const raw = await (deps.pi ?? createPiClassifier)({ ...DEFAULT_JEV, ...(baseUrl === DEFAULT_OPENROUTER_API_BASE ? {} : { baseUrl }) });
   return wrap(raw, 'openrouter', DEFAULT_JEV.id);
  }
  if (gw.transport === 'pi') {
-  const raw = await (deps.pi ?? createPiClassifier)({ provider: 'openrouter', id: gw.model });
+  const raw = await (deps.pi ?? createPiClassifier)({ provider: 'openrouter', id: gw.model, ...(gw.baseUrl === GATEWAYS.openrouter.baseUrl ? {} : { baseUrl: `${gw.baseUrl}/v1` }) });
   return wrap(raw, 'openrouter', gw.model);
  }
  return wrap(createTypesafeClassifier(gw, deps.fetch, deps.clock), 'typesafe', gw.model);
