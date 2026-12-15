@@ -148,7 +148,14 @@ async function cliCall(args: string[], hopOption?: string): Promise<CallOutcome>
 async function callSelectedHop(hopPath: string, tool: string | undefined, rest: string[]): Promise<CallOutcome> {
   if (!hopPath || tool === undefined) throw new HopError("USAGE", CALL_USAGE);
   if (!isToolName(tool)) throw new HopError("UNKNOWN_TOOL", `unknown tool '${tool}'`);
-  return callHop(hopPath, tool, await buildCallRequest(rest));
+  const request = await buildCallRequest(rest);
+  const override = process.env.JUNIOR_LOCK_WAIT_MS;
+  if (override === undefined) return callHop(hopPath, tool, request);
+  const lockTimeoutMs = Number(override);
+  if (!/^\d+$/.test(override) || !Number.isSafeInteger(lockTimeoutMs) || lockTimeoutMs > 2_147_483_647) {
+    throw new HopError("USAGE", "JUNIOR_LOCK_WAIT_MS must be an integer from 0 through 2147483647");
+  }
+  return callHop(hopPath, tool, request, { lockTimeoutMs });
 }
 
 function cliInspect(args: string[]): InspectReport {

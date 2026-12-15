@@ -49,6 +49,8 @@ import type { Clock } from "../clock.ts";
 export interface HopCallOptions {
   /** Time source for timestamps, the manifest lock and MCP deadlines (default: the system clock). */
   clock?: Clock;
+  /** Override the manifest lock timeout for this call. */
+  lockTimeoutMs?: number;
 }
 
 function findNote(value: unknown): string | null {
@@ -363,12 +365,13 @@ async function processCall(
     toolName: string;
   }) => Promise<McpSequenceResult>,
   clock: Clock,
+  lockTimeoutMs?: number,
 ): Promise<CallOutcome> {
   const toolName = typeof request.tool === "string" ? request.tool : "";
   if (!toolName) throw new HopError("BAD_REQUEST", "request.tool is required");
 
   const preloaded = loadHop(hopPath);
-  return withManifestLock(hopPath, preloaded.lockTimeoutMs, async () => {
+  return withManifestLock(hopPath, lockTimeoutMs ?? preloaded.lockTimeoutMs, async () => {
     // Re-read under the lock so concurrent executors serialize cleanly.
     const hop = loadHop(hopPath);
     if (request.expectedRevision !== undefined && request.expectedRevision !== hop.revision) {
@@ -426,7 +429,7 @@ export function callHop(
       request.prependModelOpen !== false,
     );
     return mcpCallSequence({ command: cfg.command, args: cfg.args, env, timeoutMs, clock }, calls);
-  }, clock);
+  }, clock, options.lockTimeoutMs);
 }
 
 // ---------------------------------------------------------------------------
