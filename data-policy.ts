@@ -261,11 +261,18 @@ function cloneJson(value: unknown): unknown {
  * carries `compat.openRouterRouting` (ADR 0017 R3). Every other field is kept.
  */
 export function applyRoutingToModelsJson(modelsJson: unknown, routing: Record<string, unknown>): Record<string, unknown> {
+  return configureOpenRouterModelOverlay(modelsJson, routing);
+}
+
+export function configureOpenRouterModelOverlay(modelsJson: unknown, routing?: Record<string, unknown>, baseUrl?: string): Record<string, unknown> {
   const cloned = cloneJson(modelsJson);
   const doc: Record<string, unknown> = isRecord(cloned) ? cloned : {};
   const providers = isRecord(doc.providers) ? doc.providers : (doc.providers = {});
   const openrouter = isRecord(providers.openrouter) ? providers.openrouter : (providers.openrouter = {});
-  const compat = isRecord(openrouter.compat) ? openrouter.compat : (openrouter.compat = {});
-  compat.openRouterRouting = routing;
+  if (baseUrl !== undefined) openrouter.baseUrl = baseUrl;
+  if (routing !== undefined) {
+    const compat = isRecord(openrouter.compat) ? openrouter.compat : (openrouter.compat = {});
+    compat.openRouterRouting = routing;
+  }
   return doc;
 }
