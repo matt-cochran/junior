@@ -1,3 +1,4 @@
+import { resolveOpenRouterApiBase } from './openrouter-endpoint.ts';
 // ---------------------------------------------------------------------------
 // Named gateways for Jev (ADR-0006).
 //
@@ -249,9 +250,10 @@ export type ResolvedJevGateway = {
   key: string;
 };
 
-function build(kind: GatewayKind, key: string): ResolvedJevGateway {
+function build(kind: GatewayKind, key: string, env?: NodeJS.ProcessEnv): ResolvedJevGateway {
   const gateway = GATEWAYS[kind];
-  return { kind, baseUrl: gateway.baseUrl, model: gateway.jevModel, transport: gateway.jevTransport, key };
+  const baseUrl = kind === 'openrouter' ? resolveOpenRouterApiBase(env).replace(/\/v1$/, '') : gateway.baseUrl;
+  return { kind, baseUrl, model: gateway.jevModel, transport: gateway.jevTransport, key };
 }
 
 /** A path that cannot express the routing preferences is refused while a
@@ -273,12 +275,12 @@ export function resolveJevGateway(provider: JevProvider = 'auto', deps: GatewayD
       return build('typesafe', typesafe);
     }
     const openrouter = resolveGatewayKey('openrouter', deps);
-    return openrouter ? build('openrouter', openrouter) : null;
+    return openrouter ? build('openrouter', openrouter, deps.env) : null;
   }
   const key = resolveGatewayKey(provider, deps);
   if (!key) throw new GatewayError(provider, GATEWAYS[provider].keyEnv);
   assertPolicyCovers(provider, deps.policy);
-  return build(provider, key);
+  return build(provider, key, deps.env);
 }
 
 /** Environment overrides a companion spawn inherits: the OpenRouter key and,

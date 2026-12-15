@@ -15,6 +15,7 @@
 // primary run outcome untouched and records a concise reason instead.
 // ---------------------------------------------------------------------------
 
+import { resolveOpenRouterApiBase } from './openrouter-endpoint.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { systemClock, type Clock } from './clock.ts';
@@ -275,6 +276,7 @@ export async function captureBilling(
  }
  if (!key) return fail(REASONS.noKey, ids.length);
 
+ const endpoint = `${resolveOpenRouterApiBase()}/generation`;
  const doFetch: BillingFetch = deps.fetch ?? ((url, init) => (globalThis.fetch as any)(url, init));
  const sleep = deps.sleep ?? ((ms: number) => clock.sleep(ms));
  const retryDelayMs = deps.retryDelayMs ?? BILLING_NOT_READY_DELAY_MS;
@@ -299,7 +301,7 @@ export async function captureBilling(
     controller.abort();
     resolve({ timeout: true, failed: false });
    }, Math.max(1, endAt - now()));
-   doFetch(`${BILLING_ENDPOINT}?id=${encodeURIComponent(id)}`, {
+   doFetch(`${endpoint}?id=${encodeURIComponent(id)}`, {
     headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
     signal: controller.signal,
    }).then(

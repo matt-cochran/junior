@@ -1,3 +1,4 @@
+import { resolveOpenRouterApiBase } from './openrouter-endpoint.ts';
 // ---------------------------------------------------------------------------
 // Run-local Pi agent overlay and durable-session import.
 //
@@ -21,7 +22,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { piAgentDir } from './model-updates.ts';
-import { applyRoutingToModelsJson } from './data-policy.ts';
+import { configureOpenRouterModelOverlay } from './data-policy.ts';
 
 export { piAgentDir };
 
@@ -69,10 +70,12 @@ export function preparePiAgentOverlay(
       chmodSync(to, 0o600);
       copied.push(name);
     }
-    if (options.routing !== undefined) {
+    const openRouterBase = env.OPENROUTER_BASE_URL?.trim() ? resolveOpenRouterApiBase(env) : undefined;
+    if (options.routing !== undefined || openRouterBase !== undefined) {
       const modelsPath = join(dir, 'models.json');
       const existing = existsSync(modelsPath) ? JSON.parse(readFileSync(modelsPath, 'utf8')) : undefined;
-      writeFileSync(modelsPath, `${JSON.stringify(applyRoutingToModelsJson(existing, options.routing), null, 2)}\n`);
+      const models = configureOpenRouterModelOverlay(existing, options.routing, openRouterBase);
+      writeFileSync(modelsPath, `${JSON.stringify(models, null, 2)}\n`);
       chmodSync(modelsPath, 0o600);
     }
     return { dir, copied, ambient: source };
