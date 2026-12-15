@@ -62,8 +62,16 @@ back from one provider to another. The data policy is how you constrain that.
 - **Your OpenRouter account settings.** Account-wide privacy settings (training opt-out, logging, account-level
   provider lists) cannot be read through the API. `junior doctor` says it cannot verify them. Check them at
   <https://openrouter.ai/settings/privacy>.
-- **In-region processing by OpenRouter itself.** The `eu.openrouter.ai` / `us.openrouter.ai` hostnames are a
-  Business/Enterprise plan feature, not a request setting.
+- **Availability of regional processing on your account.** OpenRouter controls regional workspace access and the model routes available in each region.
+
+## Regional OpenRouter endpoints
+
+Set `OPENROUTER_BASE_URL=https://us.openrouter.ai/api/v1` for a US workspace or
+`OPENROUTER_BASE_URL=https://eu.openrouter.ai/api/v1` for an EU workspace. With the variable unset,
+Junior keeps its default OpenRouter route. This endpoint setting is separate from the
+`dataPolicy` constraints on upstream providers. Run `junior config routing` to inspect the route.
+Grant external-context consent again when changing hosts so the grant names the new destination.
+[OpenRouter regional routing](https://openrouter.ai/blog/announcements/us-in-region-routing/)
 
 ## Checking your posture
 

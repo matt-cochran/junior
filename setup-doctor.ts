@@ -1,3 +1,4 @@
+import { resolveOpenRouterApiBase } from './openrouter-endpoint.ts';
 import { basename, dirname, join, resolve } from 'node:path';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { inspectIntegrations, type IntegrationsResult } from './installer.ts';
@@ -95,9 +96,12 @@ export async function checkCredentialsOnline(deps:SetupDeps = {}):Promise<Online
  if (!key) return { ...base, error:`no ${provider} credential present` };
  const doFetch=deps.fetch ?? (globalThis.fetch as unknown as FetchLike | undefined);
  if (typeof doFetch !== 'function') return { ...base, error:'fetch is unavailable in this runtime' };
+ let openRouterBase:string;
+ try { openRouterBase=resolveOpenRouterApiBase(deps.env); }
+ catch (error) { return { ...base, error: error instanceof Error ? error.message : String(error) }; }
  let res:FetchResponse;
  try {
-  res=await doFetch(OPENROUTER_KEY_URL,{ headers:{ Authorization:`Bearer ${key}` } });
+  res=await doFetch(`${openRouterBase}/key`,{ headers:{ Authorization:`Bearer ${key}` } });
  } catch { return { ...base, error:`could not reach ${provider}` }; }
  if (res?.status===401 || res?.status===403) return { ...base, valid:false, error:`${provider} rejected the credential (HTTP ${res.status})` };
  if (!res || typeof res.status!=='number' || res.status<200 || res.status>=300) return { ...base, error:`${provider} key check failed (HTTP ${res?.status ?? 'unknown'})` };

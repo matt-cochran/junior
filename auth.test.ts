@@ -313,6 +313,18 @@ test('recording external-context consent authorizes that provider for the projec
   assert.equal(readExternalContextConsent(dir, 'openrouter').granted, true);
 });
 
+test('OpenRouter endpoint changes invalidate recorded grants and their tokens', () => {
+  const dir = workdir();
+  const region = 'https://us.openrouter.ai/api/v1';
+  const env = { OPENROUTER_BASE_URL: region };
+  recordExternalContextConsent(dir, 'openrouter');
+  assert.equal(readExternalContextConsent(dir, 'openrouter', { env }).granted, false);
+  const { token } = recordExternalContextConsent(dir, 'openrouter', { destination: region });
+  assert.equal(readExternalContextConsent(dir, 'openrouter', { env }).granted, true);
+  assert.equal(verifyExternalContextConsentToken(dir, 'openrouter', token, env), true);
+  assert.equal(verifyExternalContextConsentToken(dir, 'openrouter', token, {}), false);
+});
+
 test('removing external-context consent revokes that provider for the project', () => {
   const dir = workdir();
   recordExternalContextConsent(dir, 'openrouter');

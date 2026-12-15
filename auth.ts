@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { DEFAULT_OPENROUTER_API_BASE, resolveOpenRouterApiBase } from './openrouter-endpoint.ts';
 // ---------------------------------------------------------------------------
 // `junior auth set|remove` — scriptable provider key management for Pi's
 // `auth.json`.
@@ -359,7 +360,7 @@ export type ConsentSourceStatus = {
 export function readExternalContextConsent(
   cwd: string,
   provider: string,
-  options: { dataPolicy?: DataPolicy | null } = {},
+  options: { dataPolicy?: DataPolicy | null; env?: NodeJS.ProcessEnv } = {},
 ): ExternalContextConsentStatus {
   const key = String(provider ?? '').trim();
   let current: DataPolicy | null | undefined;
@@ -367,6 +368,9 @@ export function readExternalContextConsent(
     if (current === undefined) current = options.dataPolicy !== undefined ? options.dataPolicy : readDataPolicy(cwd);
     return current;
   };
+  const destinationChanged = (record: ExternalContextConsentRecord): boolean =>
+    key === 'openrouter' && (record.destination ?? DEFAULT_OPENROUTER_API_BASE) !== resolveOpenRouterApiBase(options.env);
+  const destinationReason = 'OpenRouter endpoint changed since consent was granted; grant again';
   const widened = (record: ExternalContextConsentRecord): boolean => {
     if (!record.dataPolicyHash) return false;
     // A tightening or unchanged policy keeps consent; a widening one needs a
@@ -381,7 +385,8 @@ export function readExternalContextConsent(
   if (projectRecord) {
     // Project records keep their 0.21 semantics: a record is trusted by its
     // location, and its token is checked only when a run presents one.
-    if (widened(projectRecord)) project.reason = WIDENED_POLICY_REASON;
+    if (destinationChanged(projectRecord)) project.reason = destinationReason;
+    else if (widened(projectRecord)) project.reason = WIDENED_POLICY_REASON;
     else project.valid = true;
   }
 
@@ -391,6 +396,7 @@ export function readExternalContextConsent(
   const repo: ConsentSourceStatus & { repository: string | null } = { path: repoPath, repository, present: !!repoRecord, valid: false, reason: null };
   if (repoRecord && repository) {
     if (repoRecord.token !== repoConsentToken(repository, key)) repo.reason = REPO_CONSENT_MOVED_REASON;
+    else if (destinationChanged(repoRecord)) repo.reason = destinationReason;
     else if (widened(repoRecord)) repo.reason = WIDENED_POLICY_REASON;
     else repo.valid = true;
   }
@@ -414,15 +420,18 @@ export function readExternalContextConsent(
 
 /** True only when `token` was issued for this exact provider and either this
  * project or this checkout's git repository. */
-export function verifyExternalContextConsentToken(cwd: string, provider: string, token: string): boolean {
+export function verifyExternalContextConsentToken(cwd: string, provider: string, token: string, env?: NodeJS.ProcessEnv): boolean {
   const key = String(provider ?? '').trim();
   if (!token || !key) return false;
+  const destination = key === 'openrouter' ? resolveOpenRouterApiBase(env) : undefined;
+  const matches = (record: ExternalContextConsentRecord): boolean =>
+    destination === undefined || (record.destination ?? DEFAULT_OPENROUTER_API_BASE) === destination;
   const record = readConsentDocument(cwd).providers[key];
-  if (record && record.token === token && token === consentToken(cwd, key)) return true;
+  if (record && matches(record) && record.token === token && token === consentToken(cwd, key)) return true;
   const repository = gitCommonDir(cwd);
   if (!repository) return false;
   const repoRecord = readConsentDocumentAt(join(repoStoreDir(repository), EXTERNAL_CONTEXT_CONSENT_FILE)).providers[key];
-  return !!repoRecord && repoRecord.token === token && token === repoConsentToken(repository, key);
+  return !!repoRecord && matches(repoRecord) && repoRecord.token === token && token === repoConsentToken(repository, key);
 }
 
 const PROVIDER_ENV_KEYS: Record<string, string[]> = {
@@ -722,19 +731,21 @@ async function runConsent(rest: string[], deps: SetupDeps = {}): Promise<number>
       const action = level === 'repo'
         ? `junior auth consent grant ${provider} --scope repo --project ${project}`
         : `junior auth consent grant ${provider} --project ${project}`;
-      const detail = level === 'repo'
-        ? `This covers every worktree of the repository at ${repository}.`
-        : undefined;
+      const destination = provider === 'openrouter' ? resolveOpenRouterApiBase(deps.env) : undefined;
+      const detail = [
+        level === 'repo' ? `This covers every worktree of the repository at ${repository}.` : undefined,
+        destination === undefined ? undefined : `OpenRouter destination: ${destination}`,
+      ].filter(Boolean).join(' ') || undefined;
       // A repository grant covers every worktree, so it takes the strict gate:
       // a real terminal, no agent marker and no agent ancestor.
-      await requireHuman(action, { ...humanApprovalOptions(deps), ...(level === 'repo' ? { detail, requireTerminal: true } : {}) });
+      await requireHuman(action, { ...humanApprovalOptions(deps), detail, ...(level === 'repo' ? { requireTerminal: true } : {}) });
       dataPolicy = readDataPolicy(project);
-      recordExternalContextConsent(project, provider, { level, ...(token ? { scope: [token] } : {}), dataPolicy });
+      recordExternalContextConsent(project, provider, { level, destination, ...(token ? { scope: [token] } : {}), dataPolicy });
     }
   } catch (err) {
     return fail(err instanceof Error ? err.message : String(err));
   }
-  const status = readExternalContextConsent(project, provider, resolvedAction === 'remove' ? {} : { dataPolicy });
+  const status = readExternalContextConsent(project, provider, resolvedAction === 'remove' ? { env: deps.env } : { dataPolicy, env: deps.env });
   const removed = resolvedAction === 'remove';
   process.stdout.write(`${JSON.stringify({
     ...status,

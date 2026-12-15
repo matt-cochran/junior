@@ -51,10 +51,11 @@ function isToolName(value: string | undefined): value is ToolName {
 }
 
 /** Read the full `call` request object from stdin (`-`). */
-function readStdinRequest(): unknown {
-  let raw: string;
+async function readStdinRequest(): Promise<unknown> {
+  let raw = "";
   try {
-    raw = fs.readFileSync(0, "utf8");
+    process.stdin.setEncoding("utf8");
+    for await (const chunk of process.stdin) raw += chunk;
   } catch (err) {
     throw new HopError("BAD_REQUEST", "cannot read request from stdin", err);
   }
@@ -87,12 +88,12 @@ function parseInlineArguments(pairs: string[]): Record<string, unknown> {
  * stdin, or an inline `<method> [key=value ...]` form keyed on whether the
  * first tail argument is an existing file path.
  */
-function buildCallRequest(rest: string[]): CallRequest {
+async function buildCallRequest(rest: string[]): Promise<CallRequest> {
   const source = rest[0];
   if (source === undefined) throw new HopError("USAGE", CALL_USAGE);
   if (source === "-" || fs.existsSync(source)) {
     if (rest.length > 1) throw new HopError("USAGE", CALL_USAGE);
-    const raw = source === "-" ? readStdinRequest() : readJsonFile(source);
+    const raw = source === "-" ? await readStdinRequest() : readJsonFile(source);
     if (!isRecord(raw)) throw new HopError("BAD_REQUEST", "request must be a JSON object");
     return raw as unknown as CallRequest;
   }
@@ -144,10 +145,17 @@ async function cliCall(args: string[], hopOption?: string): Promise<CallOutcome>
   return callSelectedHop(hopPath, tool, rest);
 }
 
-function callSelectedHop(hopPath: string, tool: string | undefined, rest: string[]): Promise<CallOutcome> {
+async function callSelectedHop(hopPath: string, tool: string | undefined, rest: string[]): Promise<CallOutcome> {
   if (!hopPath || tool === undefined) throw new HopError("USAGE", CALL_USAGE);
   if (!isToolName(tool)) throw new HopError("UNKNOWN_TOOL", `unknown tool '${tool}'`);
-  return callHop(hopPath, tool, buildCallRequest(rest));
+  const request = await buildCallRequest(rest);
+  const override = process.env.JUNIOR_LOCK_WAIT_MS;
+  if (override === undefined) return callHop(hopPath, tool, request);
+  const lockTimeoutMs = Number(override);
+  if (!/^\d+$/.test(override) || !Number.isSafeInteger(lockTimeoutMs) || lockTimeoutMs > 2_147_483_647) {
+    throw new HopError("USAGE", "JUNIOR_LOCK_WAIT_MS must be an integer from 0 through 2147483647");
+  }
+  return callHop(hopPath, tool, request, { lockTimeoutMs });
 }
 
 function cliInspect(args: string[]): InspectReport {

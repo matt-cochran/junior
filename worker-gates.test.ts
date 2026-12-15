@@ -231,6 +231,17 @@ test('createJevClassifier auto with only an openrouter key uses the Pi path',asy
  await createJevClassifier('auto',{gateway:{env:{OPENROUTER_API_KEY:'or-key'},readAuthFile:()=>'{}'},pi});
  assert.deepEqual(def,{provider:'openrouter',id:'typesafe/jev-1.13'});
 });
+test('createJevClassifier sends the configured OpenRouter region to Pi', async () => {
+ const baseUrl = 'https://us.openrouter.ai/api/v1';
+ let selected: unknown;
+ const pi = async (modelDef: Parameters<typeof createPiClassifier>[0]) => {
+  selected = modelDef;
+  return stubClassifier(modelDef);
+ };
+ await createJevClassifier('openrouter', {gateway:{env:{OPENROUTER_API_KEY:'fixture',OPENROUTER_BASE_URL:baseUrl}},pi});
+ assert.deepEqual(selected,{provider:'openrouter',id:'typesafe/jev-1.13',baseUrl});
+});
+
 test('createJevClassifier auto with only an openrouter key reports the openrouter gateway',async()=>{
  const pi:any=async(modelDef:any)=>stubClassifier(modelDef);
  const resolved=await createJevClassifier('auto',{gateway:{env:{OPENROUTER_API_KEY:'or-key'},readAuthFile:()=>'{}'},pi});

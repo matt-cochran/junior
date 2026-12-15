@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-15
+
+### Added
+
+- Configure US and EU OpenRouter endpoints with `OPENROUTER_BASE_URL`. Routing inspection and external-context consent show the selected endpoint (#357).
+
+### Fixed
+
+- Read piped tool requests asynchronously so nonblocking stdin can deliver JSON after the CLI starts (#350, #355).
+- Allow a bounded CLI override for manifest lock waits and report the holder on timeout. New manifests wait up to 60 seconds by default (#354, #356).
+
+### Changed
+
+- The Junior skill's planning route starts from cpm-planner's contracts-first batch template, routes work to Junior only when its levelled free float (not total float) covers the added time plus the worker pool's queue delay and never on a near-critical path, requires rooted file claims and `consumes` that name a producer's artifact, keeps the graph a DAG, and gives hot registration rows to the contract or append claims instead of ordering edges (#352).
+
 ## [0.26.0] - 2026-12-12
 
 ### Added

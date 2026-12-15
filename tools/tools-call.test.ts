@@ -282,6 +282,19 @@ test("a held manifest lock blocks a concurrent call", () => {
   assert.equal(out.error.code, "LOCKED");
 });
 
+test("CLI lock wait overrides the manifest timeout and reports the holder", () => {
+  const dir = tmpdir();
+  const hop = initHop(dir, { lockTimeoutMs: 0 });
+  const pid = process.pid;
+  fs.writeFileSync(hop + ".lock", JSON.stringify({ pid, at: new Date().toISOString() }));
+  const result = runCli(["call", hop, "fmeca", "state.get", "session_id=s1"], 30000, {
+    JUNIOR_LOCK_WAIT_MS: "17",
+  });
+  const out = cliJson(result);
+  assert.equal(out.error.code, "LOCKED");
+  assert.ok(out.error.message.includes(`after waiting 17ms (pid ${pid}, age `));
+});
+
 test("a held manifest lock blocks a concurrent call until the lock deadline", async () => {
   const dir = tmpdir();
   const hop = initHop(dir, { lockTimeoutMs: 250 });
