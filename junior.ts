@@ -111,8 +111,8 @@ const COMMANDS: Record<string, CommandSpec> = {
   help: 'Usage: junior prune [--older-than 24h] [--keep-last N] [--dry-run]' },
  model: { flags: ['--online', '--offline', '--dry-run', '--yes'], valueFlags: ['--vendor', '--profile', '--to', '--scope'], min: 1, max: 2,
   help: 'Usage: junior model status [--online] | list [--online] [--vendor v] | upgrade [--profile p] [--to id] [--online] [--dry-run] [--yes] | approve|revoke <key> [--scope project|repo]' },
- plan: { flags: ['--jev'], valueFlags: ['--out', '--max-hours'], min: 1, max: 2,
-  help: 'Usage: junior plan check <plan.json> [--max-hours N] [--jev] | contracts <plan.json> --out <dir>' },
+ plan: { flags: ['--jev', '--lines'], valueFlags: ['--out', '--max-hours'], min: 1, max: 2,
+  help: 'Usage: junior plan check <plan.json> [--max-hours N] [--jev] | check --lines [--max-hours N] | contracts <plan.json> --out <dir>' },
  init: {
   flags: ['--install', '--no-install', '--no-companions', '--user', '--project', '--upgrade', '--update', '--with-triz', '--force', '--no-skill', '--no-matrix'],
   valueFlags: ['--target', '--skill-root', '--scope'],
@@ -279,6 +279,29 @@ async function modelCommand({ rest }: CommandContext): Promise<void> {
 
 async function planCommand({ rest }: CommandContext): Promise<void> {
  const planCli = await import('./plan-junior.ts');
+ if (rest.includes('--lines')) {
+  if (rest[0] !== 'check' || rest.includes('--jev')) throw Error('--lines is only valid for junior plan check without --jev');
+  const args = rest.slice(1).filter((arg) => arg !== '--lines');
+  let maxHours = 4;
+  if (args.length > 0) {
+   const hours = args[0] === '--max-hours' && args.length === 2 ? args[1] : args.length === 1 && args[0].startsWith('--max-hours=') ? args[0].slice('--max-hours='.length) : undefined;
+   maxHours = Number(hours);
+   if (!Number.isFinite(maxHours) || maxHours <= 0) throw Error('Usage: junior plan check --lines [--max-hours N]');
+  }
+  const { projectRoot, resolveHop } = await import('./hop-context.ts');
+  const cwd = projectRoot(process.cwd());
+  const hop = resolveHop(cwd);
+  if (hop.status === 'ambiguous') throw Error(hop.message);
+  const { callHop } = await import('./tools/tools.ts');
+  const result = await planCli.checkActivePlanLines(cwd, maxHours, async (tool, arguments_) => {
+   const reply = await callHop(hop.path, 'cpm', { tool, arguments: arguments_ });
+   if (!reply.ok) throw Error(reply.error?.message ?? `CPM ${tool} failed`);
+   return reply.result;
+  });
+  console.log(JSON.stringify(result, null, 2));
+  process.exitCode = result.ok ? 0 : 1;
+  return;
+ }
  const withJev = rest.includes('--jev');
  if (withJev) {
   const args = rest.filter((arg) => arg !== '--jev');
