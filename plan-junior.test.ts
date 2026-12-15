@@ -8,10 +8,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HOT_FILES, REGISTRATION_FILES, checkPlanForJunior, planContracts, registeredTestFiles, runPlanCommand, scorePlanFile } from './plan-junior.ts';
+import { HOT_FILES, REGISTRATION_FILES, checkActivePlanLines, checkPlanForJunior, planContracts, registeredTestFiles, runPlanCommand, scorePlanFile } from './plan-junior.ts';
 
 const NODE = process.execPath;
 const JUNIOR = join(import.meta.dirname, 'junior.ts');
@@ -103,7 +103,42 @@ test('checkPlanForJunior flags a deliverable without junior checks', () => {
 
 test('checkPlanForJunior flags a deliverable with no owned files', () => {
   const result = checkPlanForJunior(plan(agent('a')));
-  assert.ok(codes(result).includes('NO_OWNED_FILES'));
+  assert.equal(result.findings.find((item) => item.code === 'NO_OWNED_FILES')?.severity, 'error');
+});
+
+test('plan check does not lease an already complete deliverable', () => {
+  const result = checkPlanForJunior(plan(agent('complete')), {
+    status: { deliverables: [['complete', { status: 'complete' }]] },
+  });
+  assert.equal(result.findings.some((item) => item.code === 'NO_OWNED_FILES'), false);
+});
+
+test('plan check refuses an owned-file claim outside the checkout', () => {
+  const result = checkPlanForJunior(plan(agent('a', { owned_files: ['../other/file.ts'] })));
+  assert.equal(result.findings.find((item) => item.code === 'OWNED_FILE_UNROOTED')?.severity, 'error');
+});
+
+test('plan check warns when an edge copies the producer description', () => {
+  const result = checkPlanForJunior(plan(
+    agent('a', { owned_files: ['a.ts'] }),
+    agent('b', { owned_files: ['b.ts'], prerequisites: [{ id: 'a', consumes: 'do a' }] }),
+  ));
+  assert.equal(result.findings.find((item) => item.code === 'EDGE_CONSUMES_PRODUCER_DESCRIPTION')?.severity, 'warning');
+});
+
+test('plan check lines checks selected active variants and reports drift', async () => {
+  const cwd = realpathSync(workdir());
+  writePlan(cwd, plan(agent('a')));
+  const checked = await checkActivePlanLines(cwd, 4, async (method, args) =>
+    method === 'plan.list' ? [
+      { project: cwd, name: 'active', variants: [{ selected: true, plan_id: 'active', source_path: 'plan.json' }] },
+      { project: cwd, name: 'drifted', variants: [{ selected: true, plan_id: 'drifted', source_path: 'plan.json' }] },
+      { project: cwd, name: 'done', variants: [{ selected: true, plan_id: 'done', plan_complete: true }] },
+      { project: cwd, name: 'archived', archived: true, variants: [{ selected: true, plan_id: 'archived' }] },
+    ] : { definition_drift: args.plan_id === 'drifted' },
+  );
+  assert.deepEqual(checked.lines.map((line) => [line.name, line.ok]), [['active', false], ['drifted', false]]);
+  assert.equal(checked.ok, false);
 });
 
 test('checkPlanForJunior reports a hot file as info', () => {
