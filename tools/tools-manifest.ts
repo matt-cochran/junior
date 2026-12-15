@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { runSync } from "../spawn-sync.ts";
-import { reapDeadHolderLock, writeLockHolder } from "../lock-holder.ts";
+import { readLockHolder, reapDeadHolderLock, writeLockHolder } from "../lock-holder.ts";
 import { systemClock } from "../clock.ts";
 import type { Clock } from "../clock.ts";
 
@@ -137,7 +137,7 @@ export class HopError extends Error {
 // ---------------------------------------------------------------------------
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
-const DEFAULT_LOCK_TIMEOUT_MS = 5_000;
+const DEFAULT_LOCK_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 export const MCP_PROTOCOL_VERSION = "2024-11-05";
 
@@ -356,9 +356,15 @@ export async function withManifestLock<T>(
       }
       if (reapDeadHolderLock(lockPath)) continue;
       if (clock.now() >= deadline) {
-        throw new HopError("LOCKED", `manifest is locked: ${lockPath}`);
+        const holder = readLockHolder(lockPath);
+        const ageMs = holder?.at === undefined ? undefined : Math.max(0, clock.now() - Date.parse(holder.at));
+        const detail = [
+          holder?.pid === undefined ? undefined : `pid ${holder.pid}`,
+          ageMs === undefined ? undefined : `age ${ageMs}ms`,
+        ].filter(Boolean).join(", ");
+        throw new HopError("LOCKED", `manifest is locked: ${lockPath} after waiting ${lockTimeoutMs}ms${detail ? ` (${detail})` : ""}`);
       }
-      await clock.sleep(25);
+      await clock.sleep(Math.max(0, Math.min(25, deadline - clock.now())));
     }
   }
   try {

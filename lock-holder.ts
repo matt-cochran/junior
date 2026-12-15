@@ -14,7 +14,7 @@ import os from "node:os";
 import process from "node:process";
 import { systemClock } from "./clock.ts";
 
-export type LockHolder = { pid?: number; hostname?: string };
+export type LockHolder = { pid?: number; hostname?: string; at?: string };
 
 /** Read the holder recorded by an existing lock file, or null when it is
  * unreadable, malformed (legacy) or already gone. */
@@ -35,7 +35,8 @@ export function readLockHolder(lockPath: string): LockHolder | null {
   const rec = value as Record<string, unknown>;
   const pid = typeof rec.pid === "number" && Number.isInteger(rec.pid) && rec.pid > 0 ? rec.pid : undefined;
   const hostname = typeof rec.hostname === "string" && rec.hostname.length > 0 ? rec.hostname : undefined;
-  return { pid, hostname };
+  const at = typeof rec.at === "string" && Number.isFinite(Date.parse(rec.at)) ? rec.at : undefined;
+  return { pid, hostname, at };
 }
 
 /** True when `pid` names a live process (or liveness cannot be proven). Only a
