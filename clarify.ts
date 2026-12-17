@@ -1012,7 +1012,7 @@ async function applyLockedAnswers(options: ApplyAnswersOptions): Promise<Clarify
   const found = options.batch
     ? { batch: options.batch, dir: options.batch.artifactDir ?? join(cwd, '.delivery', text(task?.id), String((options.deps?.clock ?? systemClock).now())) }
     : readLatestClarify(cwd, text(task?.id));
-  if (!found) throw new Error(`No clarification session found for ${text(task?.id)}; run the handoff first.`);
+  if (!found) throw new Error(`No clarification session found for ${text(task?.id)}; no persisted question batch was found. Run the same unchanged contract again and wait for needs_answers before submitting answers.`);
   const batch = found.batch;
   const sessionId = batch.sessionId;
   if (sessionId !== clarifySessionId(text(task?.id))) {

@@ -177,3 +177,33 @@ export function effectiveBudget(workflow: string, contractBudget?: BudgetLimits)
  }
  return merged;
 }
+
+/** Conservative multi-item forecast. Estimates are explicit heuristic inputs,
+ * not billed usage; callers can supply measured per-item rates. */
+export function forecastReportBudget(workflow: string, itemCount: number, contractBudget?: BudgetLimits,
+ measured?: {toolCalls:number; freshTokens:number; cacheReadTokens:number; outputTokens:number; responseCalls:number}) {
+ const budget = effectiveBudget(workflow, contractBudget);
+ const rates = measured ?? {toolCalls:2, freshTokens:3000, cacheReadTokens:10000, outputTokens:1000, responseCalls:2};
+ const reserve = {toolCalls:1, totalTokens:4000, responseCalls:1, outputTokens:1000};
+ const totalPerItem = rates.freshTokens + rates.cacheReadTokens + rates.outputTokens;
+ const limit = (maximum: number|undefined, reserved: number, unit: number) =>
+  maximum === undefined || unit <= 0 ? itemCount : Math.max(0, Math.floor((maximum-reserved)/unit));
+ const capacity = Math.min(itemCount,
+  limit(budget.maxToolCalls,reserve.toolCalls,rates.toolCalls),
+  limit(budget.maxTotalTokens,reserve.totalTokens,totalPerItem),
+  limit(budget.maxResponseCalls,reserve.responseCalls,rates.responseCalls),
+  limit(budget.maxOutputTokens,reserve.outputTokens,rates.outputTokens),
+  limit(budget.maxFreshInputTokens,0,rates.freshTokens),
+  limit(budget.maxInputTokens,0,rates.freshTokens),
+  limit(budget.maxCachedInputTokens,0,rates.cacheReadTokens),
+  limit(budget.maxCacheReadTokens,0,rates.cacheReadTokens));
+ const forecast = {readCalls:itemCount*Math.max(0,rates.toolCalls-1), toolCalls:itemCount*rates.toolCalls+reserve.toolCalls, freshTokens:itemCount*rates.freshTokens,
+  cacheReadTokens:itemCount*rates.cacheReadTokens, outputTokens:itemCount*rates.outputTokens+reserve.outputTokens,
+  totalTokens:itemCount*totalPerItem+reserve.totalTokens, responseCalls:itemCount*rates.responseCalls+reserve.responseCalls, estimatedOutputBytes:4*(itemCount*rates.outputTokens+reserve.outputTokens)};
+ const cohorts: string[][] = [];
+ if (capacity > 0) for (let start=0;start<itemCount;start+=capacity) {
+  cohorts.push(Array.from({length:Math.min(capacity,itemCount-start)},(_,index)=>`AC${start+index+1}`));
+ }
+ return {budget, forecast, estimateSource:measured?'measured':'heuristic', reserve, itemsPerCohort:capacity, cohorts,
+  needsSubdivision:budget.mode==='enforce' && itemCount>1 && capacity<itemCount};
+}

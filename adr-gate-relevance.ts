@@ -3,7 +3,7 @@
 import type { Adr, AdrDeps } from './adr.ts';
 import { LABEL_ALLOWANCE, type GateSubject } from './adr-gate.ts';
 import { decomposeSubject, type JudgeUnit } from './adr-units.ts';
-import { analyze, questionAllowance, questionChars, transportFor, type AnalysisCriterion, type AnalysisErrors } from './matrix-analyze.ts';
+import { analyze, questionAllowance, questionChars, transportFor, type AnalysisCriterion, type AnalysisErrors, type JudgementCache } from './matrix-analyze.ts';
 import type { GateClassifier } from './worker.ts';
 
 const RELEVANCE_CRITERION = 'relevant';
@@ -26,6 +26,7 @@ export async function relevantAdrs(
   subject: GateSubject,
   classify: GateClassifier | undefined,
   deps: AdrDeps | undefined,
+  cache?: JudgementCache,
 ): Promise<{kept: Adr[]; irrelevant: string[]; errors?: AnalysisErrors}> {
   if (adrs.length === 0) return {kept: [], irrelevant: []};
   const relevanceQuestion = (target: string, text: string | undefined): string => [
@@ -58,7 +59,7 @@ export async function relevantAdrs(
     weight: 1,
     scale: RELEVANCE_SCALE.map((option) => ({...option})),
   }));
-  const result = await analyze({input: {items, criteria}, classify, deps});
+  const result = await analyze({input: {items, criteria}, classify, deps, cache});
   // An ADR is irrelevant only when every section is a confident 'no'.
   const irrelevantIds = new Set(adrs.map((adr) => adr.id));
   for (const cell of result.cells) {

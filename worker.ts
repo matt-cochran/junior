@@ -1,13 +1,17 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { isDirectEntry } from './cli-entry.ts';
 import { doctor as setupDoctor, init, parseInitOptions, type SetupDeps } from './setup.ts';
 import { doctorExternalContextAuthorization } from './auth.ts';
 import { validate, contractWarnings } from './worker-contract.ts';
 import type { GateDeps } from './worker-gates.ts';
-import { createRunState, preflight } from './worker-preflight.ts';
+import { createRunState, preflight, blockedResult } from './worker-preflight.ts';
 import { launch } from './worker-launch.ts';
 import { runChecks } from './worker-checks.ts';
 import { finish } from './worker-outcome.ts';
+import { forecastReportBudget } from './runtime-settings.ts';
+import { reportItems } from './worker-workflows.ts';
+import { resumeReportCheckpoint, writeReportCohortProposal } from './worker-resume.ts';
 
 // Re-export the billing surface so callers and tests have one entry point.
 export { captureBilling, validateBilling, resolveApiKeyFromEnvironment, readOpenRouterAuthFile, openRouterAuthPath, BILLING_MODES, BILLING_ENDPOINT, BILLING_MAX_TIMEOUT_MS, BILLING_DEFAULT_TIMEOUT_MS, BILLING_MAX_GENERATIONS } from './billing.ts';
@@ -70,6 +74,31 @@ export async function run(t:any, mock=false, deps:GateDeps = {}) {
   if (!state.preflightDone) {
    const resolved=await pre;
    if (resolved !== state) return resolved;
+  }
+  if (state.reportWorkflow && !state.prepareRun) {
+   let resumed:ReturnType<typeof resumeReportCheckpoint>;
+   try { resumed = resumeReportCheckpoint(state.t, state.prior); }
+   catch (error) { return blockedResult(state, error instanceof Error ? error.message : String(error)); }
+   const items = resumed?.checkpoint.remaining ?? reportItems(state.t);
+   const budgetPlan = forecastReportBudget(state.decision.selected, items.length, state.t.budget, resumed?.measured);
+   budgetPlan.cohorts = budgetPlan.cohorts.map((cohort) => cohort.map((id) => items[Number(id.slice(2))-1].id));
+   if (resumed && state.reportPath) {
+    writeFileSync(state.reportPath,resumed.source);
+    state.prompt += `\nResume report from preserved artifact ${state.reportPath}; do not rediscover completed candidate sections ${JSON.stringify(resumed.checkpoint.completed.map((item:any)=>item.id))}. Work on remaining ${JSON.stringify(items)}; retain existing evidence for independent review.`;
+    writeFileSync(join(state.dir,'prompt.txt'),state.prompt!);
+   }
+   const pricing = state.t.pricing;
+   const forecast=budgetPlan.forecast;
+   const estimatedUsd=pricing && [pricing.input,pricing.output,pricing.cacheRead].every((rate:any)=>typeof rate==='number')
+    ? (forecast.freshTokens*pricing.input+forecast.outputTokens*pricing.output+forecast.cacheReadTokens*pricing.cacheRead)/1e6 : null;
+   state.reportBudgetPlan = {...budgetPlan,estimatedUsd};
+   writeFileSync(join(state.dir,'report-budget-plan.json'),JSON.stringify(state.reportBudgetPlan,null,2));
+   if (budgetPlan.needsSubdivision) {
+    const proposal = writeReportCohortProposal({...state.t,workflow:state.decision.selected}, items, budgetPlan, state.dir,resumed);
+    return blockedResult(state, 'Report exceeds the estimated bounded workload; manager can approve separately scoped cohorts within the existing limits.', {
+    workflow:state.decision, reportBudgetPlan:{...state.reportBudgetPlan,proposal}, analysis:{workflow:state.decision.selected, report:state.reportPath, reportPresent:false, incomplete:true, completedItems:[], remainingItems:items},
+   });
+   }
   }
   const launched=await launch(state);
   if (launched !== state) return launched;

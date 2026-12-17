@@ -1,0 +1,5 @@
+# Journeeze test-tenant evidence
+
+The user authorized use of Journeeze as its own test tenant. On December 17 the local staging sandbox catalog was discovered and its persona/job/Journey approval status read using Jevitate. The Journeeze release documentation describes dedicated R7 staging versus the dogfood tenant, and scoped MCP grant/consent provisioning. The required Junior tenant ID, project ID, MCP bridge and approved bundle configuration are absent from this workspace. The operator's Fly CLI and staging provisioning script are also absent here. The companion Jevitate AX epic #898 remains open.
+
+Local fixture evidence: ax/feedback.test.ts exercises scoped delivery, duplicate rejection, offline retention, concurrent drainage, redaction, and consent cohorts. ax/playbook-runner.test.ts exercises independent Work read-back and approved bundle execution. ax/recovery.test.ts exercises the approved guidance and remote fallback surfaces. No live data transmission or human approval was fabricated. The live test requires an authorized staging bridge with its scoped grant and consent, approved job/playbook anchors and independent observed outcome verification.

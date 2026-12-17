@@ -16,6 +16,7 @@ import {
   adrContentHash,
   appendDecision,
   carriedForward,
+  previousEvidenceDecision,
   lapsedStanding,
   readLedger,
   toObservation,
@@ -410,4 +411,27 @@ test('#312: toObservation refuses a revoke entry', () => {
   const original = appendDecision(root, decision(), {clock: () => NOW});
   const revoke = appendDecision(root, decision({decision: 'revoke', supersedes: original.id}), {clock: () => NOW});
   assert.throws(() => toObservation(revoke), /revoke/);
+});
+
+test('#343: absent deliverable IDs cannot carry ticket decisions across subjects', () => {
+  const root = rootDir();
+  appendDecision(root, decision({stage: 'ticket', deliverable: undefined, subject: 'ticket:123'}), {clock: () => NOW});
+  assert.equal(carriedForward(readLedger(root), {adrId: 'ADR-0001', ruleId: 'R1'}), null);
+});
+
+test('#365: standing overrides remain scoped to their stage and subject', () => {
+  const root = rootDir();
+  const stored = appendDecision(root, decision({standing: true, expires: '2027-01-31', target: ANY_TARGET, deliverable: undefined, subject: 'design:one.md'}), {clock: () => NOW});
+  assert.equal(activeDecision(readLedger(root), key({deliverable: undefined, subject: 'design:one.md'}), ctx())?.id, stored.id);
+  assert.equal(activeDecision(readLedger(root), key({deliverable: undefined, subject: 'design:two.md'}), ctx()), null);
+  assert.equal(activeDecision(readLedger(root), key({deliverable: undefined, stage: 'ticket', subject: 'ticket:12'}), ctx()), null);
+});
+
+test('#364: changed evidence points to a past decision but stays unresolved', () => {
+  const root = rootDir();
+  const old = appendDecision(root, decision({evidenceHash: 'earlier', adrHash: 'hash-a'}), {clock: () => NOW});
+  const changed = {...key(), evidenceHash: 'changed'};
+  assert.equal(activeDecision(readLedger(root), changed, ctx()), null);
+  assert.equal(previousEvidenceDecision(readLedger(root), changed, ctx())?.id, old.id);
+  assert.equal(previousEvidenceDecision(readLedger(root), {...changed, deliverable: 'D2'}, ctx()), null);
 });

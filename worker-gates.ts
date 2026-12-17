@@ -1,7 +1,7 @@
 import { DEFAULT_OPENROUTER_API_BASE, resolveOpenRouterApiBase } from './openrouter-endpoint.ts';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { runSync } from './spawn-sync.ts';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join, dirname, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadPlaybooks } from './playbooks.ts';
@@ -210,7 +210,7 @@ async function invokeClassifier(
  }
 }
 
-type PreflightOpts = { workflowQuestion?:boolean; modelProfiles?:Record<string,string>; timeoutMs?:number; context?:ResolvedContextEntry[]; maxQuestions?:number; clock?:Clock };
+type PreflightOpts = { workflowQuestion?:boolean; modelProfiles?:Record<string,string>; timeoutMs?:number; context?:ResolvedContextEntry[]; maxQuestions?:number; clock?:Clock; cacheRoot?:string };
 type BoolVerdict = ReturnType<typeof boolVerdict>;
 
 function preflightState(t:any, opts:PreflightOpts) {
@@ -406,7 +406,33 @@ function traitProbabilitiesFrom(answers:Record<string,any>, catalogTraits:string
 export async function assessPreflight(t:any, classify:GateClassifier, opts:PreflightOpts = {}):Promise<JevPreflight> {
  const state = preflightState(t, opts);
  const { questions, catalogTraits } = preflightQuestions(t, opts);
- const { result, error } = await invokeClassifier(classify, state, questions, opts.timeoutMs, opts.clock);
+ // The core contract remains intact. Optional retrieved excerpts and the hop
+ // handback may be very large; retain only complete core contract fields when
+ // those extra materials would exceed the provider's enforced request limit.
+ const budget = classify.transport?.budget;
+ if (budget && !budgetRequest({state, questions}, budget)) {
+  state.context = [];
+  state.handoff = null;
+ }
+ const cachePath = opts.cacheRoot && classify.transport?.model
+  ? join(opts.cacheRoot,'.delivery','preflight-cache',createHash('sha256').update(JSON.stringify([classify.transport.provider,classify.transport.model,classify.transport.budget,state,questions])).digest('hex')+'.json')
+  : undefined;
+ let cached:GateClassifierResult|undefined;
+ if (cachePath) {
+  try { cached=JSON.parse(readFileSync(cachePath,'utf8')); } catch {}
+ }
+ const classified = cached && Object.keys(questions).every((id)=>cached?.answers?.[id] !== undefined)
+  ? {result:{...cached,usage:undefined}}
+  : await invokeClassifier(classify, state, questions, opts.timeoutMs, opts.clock);
+ const {result,error} = classified;
+ if (cachePath && !cached && !error && result?.answers && Object.keys(questions).every((id)=>result.answers?.[id] !== undefined)) {
+  const temporary=cachePath+'.'+randomUUID()+'.tmp';
+  try {
+   mkdirSync(dirname(cachePath),{recursive:true});
+   writeFileSync(temporary,JSON.stringify({...result,usage:undefined}));
+   renameSync(temporary,cachePath);
+  } catch {} finally { try { rmSync(temporary,{force:true}); } catch {} }
+ }
  const answers = result?.answers ?? {};
  const confidence:Record<string,number|null> = {};
  for (const k of Object.keys(questions)) confidence[k] = answerConfidence(answers[k]);

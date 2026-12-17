@@ -1636,3 +1636,38 @@ test('#324: changing the checked evidence invalidates a finding-level override',
   assert.equal(await run(), 3);
   assert.notEqual(latest(root).findings[0].id, original.id);
 });
+
+test('#366: a finding from a prior check remains decidable', async () => {
+  const root = seed(test);
+  await designCheck(root);
+  const id = latest(root).findings[0].id;
+  await implementationCheck(root, ['src/index.ts']);
+  assert.notEqual(latest(root).findings[0]?.id, id);
+  const status = await runAdrCli(['decide', id, '--override', '--reason', 'accepted historical evidence'], {
+    cwd: root, git: fakeGit(), stdout: capture().stdout,
+  });
+  assert.equal(status, 0);
+  assert.equal(readLedger(root)[0].stage, 'design');
+});
+
+test('#349: explicitly named design paths exclude an unrelated scoped ADR', async (t) => {
+ const root=seed(t);
+ const input=join(root,'other.md');
+ writeFileSync(input,'Change `outside/widget.ts` to keep the tree honest.\n');
+ const out=capture();
+ await runAdrCli(['check','--stage','design','--input',input,'--json'],{cwd:root,classify:contradicting(),git:fakeGit(),stdout:out.stdout});
+ assert.equal(JSON.parse(out.text()).findings.length,0);
+});
+test('#367: repeated unchanged ticket draft uses the same cached findings', async (t) => {
+ const root=seed(t);
+ const input=join(root,'draft.md');writeFileSync(input,'Title\nChange the source tree.\n');
+ let calls=0;
+ const classify:GateClassifier=async({questions})=>{
+  calls++;
+  return {answers:Object.fromEntries(Object.entries(questions).map(([id,q])=>[id,{type:'choice',choice:Object.hasOwn(q.criteria??{},'yes')?'yes':'contradicts',confidence:0.95}]))};
+ };
+ const run=async()=>{const out=capture();await runAdrCli(['check','--stage','ticket','--draft',input,'--json'],{cwd:root,classify,git:fakeGit(),stdout:out.stdout});return JSON.parse(out.text()).findings;};
+ const first=await run();const called=calls;const second=await run();
+ assert.ok(first.length);
+ assert.deepEqual(second,first);assert.equal(calls,called);
+});

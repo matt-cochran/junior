@@ -28,6 +28,7 @@ function usage(): string {
  return [
   'Usage: junior <command> [args]',
   '  handoff <task.json> [--mock] [--full]   run a task and print the compact handoff (default isolation=worktree; qa defaults to none)',
+  '  report assemble <proposal.json> <result.json>...   combine complete report cohorts for independent review',
   '  qa      <task.json> [--mock] [--full]   run the report-only QA review workflow in place (fresh reviewer session)',
   '  run     <task.json> [--mock]            run a task with the compact-default isolation',
   '  apply   <id|result.json> [--dry-run] [--force] [--no-link] | validate <task.json> | status [<result.json>] [--full] | land <result.json|id>... --into <dir> [--compile <command...>] [--dry-run]   apply a reviewed handoff, validate, print a receipt or the review queue, or land reviewed lanes into an integration checkout',
@@ -791,6 +792,12 @@ async function main(argv: string[]): Promise<void> {
  const rest = argv.slice(1);
  if (!command || command === '--help' || command === '-h' || command === 'help') { console.log(usage()); return; }
  if (command === '--version' || command === '-v' || command === 'version') { console.log(readPackageVersion(import.meta.url)); return; }
+ if (command === 'report') {
+  if (rest[0] !== 'assemble' || rest.length < 3) throw Error('Usage: junior report assemble <proposal.json> <result.json>...');
+  const {assembleReportCohorts}=await import('./worker-resume.ts');
+  console.log(assembleReportCohorts(rest[1]!,rest.slice(2)));
+  return;
+ }
  if (command === 'operations') {
   const { runOperationsCommand } = await import('./ax/operations.ts');
   process.exitCode = await runOperationsCommand(rest);

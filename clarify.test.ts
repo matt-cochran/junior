@@ -9,7 +9,7 @@
 
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -1087,4 +1087,81 @@ rl.on('line', (line) => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('#340: concurrent identical decisions reuse one continuation and conflicting answers cannot commit', async () => {
+  const cwd=workdir();
+  const task=taskFixture(cwd,{workflow:'test_first'});
+  const companion=statefulClarificationHop();
+  const deps={sourceCwd:cwd,callHop:companion.callHop};
+  await startClarification(task,{...deps,dir:join(cwd,'.delivery','clar','1')});
+  const decision={cwd,task,answers:{Q1:{stance:'assent' as const,answer:'Use this check'}},deps};
+  const conflict={...decision,answers:{Q1:{stance:'assent' as const,answer:'Use another check'}}};
+  const [first,replay,contradictory]=await Promise.allSettled([applyAnswers(decision),applyAnswers(decision),applyAnswers(conflict)]);
+  assert.equal(first.status,'fulfilled');
+  assert.equal(replay.status,'fulfilled');
+  assert.deepEqual(first,replay);
+  assert.equal(contradictory.status,'rejected');
+  assert.equal(companion.calls.appended.length,3);
+});
+
+test('#340: independent processes serialize a clarification session before calling the companion', async (t) => {
+  const cwd=workdir();t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  const {spawn}=await import('node:child_process');
+  const {pathToFileURL}=await import('node:url');
+  const helper=join(cwd,'cross-process.mjs');
+  const module=pathToFileURL(join(import.meta.dirname,'clarify.ts')).href;
+  const contract=taskFixture(cwd,{workflow:'test_first'});
+  writeFileSync(helper,`
+import {startClarification} from ${JSON.stringify(module)};
+import {readFileSync,writeFileSync,existsSync} from 'node:fs';
+import {setTimeout} from 'node:timers/promises';
+const cwd=${JSON.stringify(cwd)};
+const task=${JSON.stringify(contract)};
+const label=process.argv[2];
+const file=cwd+'/companion.json';
+const openState=()=>existsSync(file)?JSON.parse(readFileSync(file,'utf8')):{claims:[],opens:0,coverage:null};
+const callHop=async(_hop,_name,request)=>{
+  const a=request.arguments;
+  const s=openState();
+  const state=()=>({session_id:a.session_id,coverage_schema:s.coverage,claims:s.claims.map(c=>({...c,standing:'open',evidence:[]})),signals:s.claims.slice(0,1).map(c=>({claims:[c.id],code:'open_hypothesis',dimension:'acceptance',kind:'clarify',message:'Confirm',suggested_question:'Confirm?'}))});
+  if(request.tool==='session.open'){
+    s.opens++;s.coverage=a.coverage_schema;
+    writeFileSync(file,JSON.stringify(s));
+    if(label==='first'){
+      writeFileSync(cwd+'/first-opened','1');
+      for(let i=0;i<200&&!existsSync(cwd+'/second-started');i++)await setTimeout(10);
+      if(!existsSync(cwd+'/second-started'))throw Error('second never started');
+    }
+  }else if(request.tool==='append'){
+    if(s.claims.some(c=>c.id===a.claim.id))throw Error('duplicate id');
+    s.claims.push(a.claim);writeFileSync(file,JSON.stringify(s));
+  }else if(request.tool==='question.next')return {ok:true,result:{question:state().signals[0]}};
+  return {ok:true,result:state()};
+};
+if(label==='second')writeFileSync(cwd+'/second-started','1');
+const batch=await startClarification(task,{sourceCwd:cwd,dir:cwd+'/.delivery/clar/'+(label==='first'?'1':'2'),callHop});
+process.stdout.write(JSON.stringify(batch));
+`);
+  const run=(label:string)=>new Promise<any>((resolve,reject)=>{
+    const child=spawn(process.execPath,[helper,label],{stdio:['ignore','pipe','pipe']});
+    let out='',err='';child.stdout.on('data',data=>out+=data);child.stderr.on('data',data=>err+=data);
+    child.on('error',reject);child.on('exit',code=>code===0?resolve(JSON.parse(out)):reject(Error(err||String(code))));
+  });
+  const first=run('first');
+  for(let i=0;i<200&&!existsSync(join(cwd,'first-opened'));i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.ok(existsSync(join(cwd,'first-opened')));
+  const [one,two]=await Promise.all([first,run('second')]);
+  assert.deepEqual(one,two);
+  const state=JSON.parse(readFileSync(join(cwd,'companion.json'),'utf8'));
+  assert.equal(state.opens,1);
+  assert.equal(state.claims.length,2);
+});
+
+test('#340: a settled clarification does not bypass a failing enforced clarity gate', async ()=>{
+ const dir=workdir();
+ const {callHop}=fakeHop({signals:[COVERAGE_GAP]});
+ const result=await run(taskFixture(dir,{jev:{mode:'enforce'},workflow:'test_first',clarifiedFrom:join(dir,'clarify.json')}),true,{classify:unclearClassifier,clarify:{hopPath:'hop.json',callHop:callHop as any}});
+ assert.equal(result.status,'needs_review');
+ assert.equal(result.workerExitCode,null);
 });

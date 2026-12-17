@@ -12,6 +12,7 @@ function decisionState(finding: AdrGateFinding): string {
   if (finding.cleared) return `cleared (${finding.decision?.decision})`;
   if (finding.decision) return `${finding.decision.decision} (not cleared)`;
   if (finding.lapsed) return `lapsed ${finding.lapsed.id}`;
+  if (finding.previousDecision) return `previously decided ${finding.previousDecision.id}; evidence changed, reconfirmation required`;
   if (finding.carried) return `carried ${finding.carried.id}`;
   return finding.verdict === 'uncertain' ? 'unresolved (advisory unless adr.flagUncertain)' : 'unresolved';
 }

@@ -299,3 +299,22 @@ test('#308: an applies_to extension glob is a language signal', () => {
 test('#308: SQL and config files have no language family', () => {
   assert.deepEqual(['a.sql', 'b.json', 'c.yaml'].map(languageFamilyOf), [null, null, null]);
 });
+
+test('#342: build scripts carry an explicit tooling role for runtime-only judgments', async (t)=>{
+ const {root,adrs,config}=seed(t,{'0001-ui.md':madr({id:'ADR-0001',title:'Frontend rendering',applies_to:"['src/**']"})});
+ let received=false;
+ const classify:GateClassifier=async({questions})=>({answers:Object.fromEntries(Object.entries(questions).map(([id,q])=>{
+  if(q.instructions.includes('"fileRole":"build/test tooling"'))received=true;
+  return [id,{type:'choice',choice:Object.hasOwn(q.criteria??{},'yes')?'no':'not_applicable',confidence:0.95}];
+ }))});
+ const result=await runAdrGate({root,config,adrs,stage:'implementation',subjects:[{target:'src/scripts/validate.ts',files:['src/scripts/validate.ts'],text:'runs lint',kind:'file'}],classify});
+ assert.equal(received,true);assert.equal(result.findings.length,0);
+});
+
+test('#368: shifting an unchanged evidence hunk does not change its hash', async (t)=>{
+ const {root,adrs,config}=seed(t,{'0001-ui.md':madr({id:'ADR-0001',title:'Keep the tools independent'})});
+ const check=(line:number)=>runGate(root,config,adrs,{target:'src/a.ts',files:['src/a.ts'],kind:'diff',text:`diff --git a/src/a.ts b/src/a.ts\n@@ -${line} +${line} @@\n-old()\n+newCode()\n`},'implementation');
+ const first=await check(2), second=await check(10);
+ assert.ok(first.findings[0]?.evidenceHash);
+ assert.equal(first.findings[0].evidenceHash,second.findings[0]?.evidenceHash);
+});

@@ -11,7 +11,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { DEFAULT_MAX_OUTPUT_BYTES, KILL_GRACE_MS, type ExecutionSettings } from './runtime-settings.ts';
-import type { OutputBreakdown } from './runtime-events.ts';
+import type { OutputBreakdown, BudgetAccounting } from './runtime-events.ts';
 import { systemClock, type Clock, type ClockTimer } from './clock.ts';
 
 // ---------------------------------------------------------------------------
@@ -50,6 +50,7 @@ export type RuntimeSnapshot = {
  timedOut: boolean;
  deadlineExceeded: boolean;
  error?: string;
+ budget?: BudgetAccounting;
 };
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -104,6 +105,7 @@ export class RuntimeHeartbeat {
   } catch { /* best effort: a heartbeat write must never abort a run */ }
  }
  begin(): void { this.snap.state = 'running'; this.write(true); }
+ recordBudget(budget:BudgetAccounting):void { this.snap.budget=budget; }
  update(patch: Partial<RuntimeSnapshot>): void { Object.assign(this.snap, patch); this.write(true); }
  setState(state: RuntimeState, extra: Partial<RuntimeSnapshot> = {}): void { this.snap.state = state; Object.assign(this.snap, extra); this.write(true); }
  /** Record activity and, if the child had gone quiet, return it to `running`. */

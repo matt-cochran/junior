@@ -110,7 +110,15 @@ function budgetAccounting(run: StreamRun): BudgetAccounting | undefined {
  const used = phaseAccounting(run);
  const { phase: _phase, ...withoutPhase } = used;
  const stopReason = run.stopReason;
- return { requested: run.budgetLimits ?? {}, readScope: run.readScope, mode: run.budgetMode, used: withoutPhase,
+ const observed:Partial<Record<keyof BudgetLimits,number>> = {maxInputTokens:used.inputTokens,maxFreshInputTokens:used.inputTokens,
+  maxCacheReadTokens:used.cacheReadTokens,maxCachedInputTokens:used.cacheReadTokens+used.cacheWriteTokens,maxOutputTokens:used.outputTokens,
+  maxTotalTokens:used.totalTokens,maxToolCalls:used.toolCalls,maxToolOutputBytes:used.toolOutputBytes,maxResponseCalls:used.responseCalls};
+ const remaining:Partial<Record<keyof BudgetLimits,number>>={};
+ for (const [field,value] of Object.entries(observed) as [keyof BudgetLimits,number][]) {
+  const limit=run.budgetLimits?.[field];
+  if (typeof limit==='number') remaining[field]=Math.max(0,limit-value);
+ }
+ return { requested: run.budgetLimits ?? {}, readScope: run.readScope, mode: run.budgetMode, used: withoutPhase, remaining,
   exceeded: run.budgetExceeded || run.scopeExceeded, exceededField: run.exceededField, stopReason: stopReason === 'budget' ? 'budget_exceeded' : stopReason === 'scope' ? 'needs_manager_scope' : null,
   largestReads: run.largestReads.slice(0, 3), phases: [used] };
 }
@@ -298,6 +306,8 @@ function handleLine(run: StreamRun, line: string): void {
  let ev: any = null;
  if (line.trim()) { try { ev = JSON.parse(line.endsWith('\r') ? line.slice(0, -1) : line); } catch { ev = null; } }
  if (ev && typeof ev === 'object') { watchdog.onEvent(ev, now); trackBudgetEvent(run, ev); }
+ const accounting=budgetAccounting(run);
+ if (accounting) heartbeat.recordBudget(accounting);
  heartbeat.activity(now, watchdog.currentTool());
  const longest = watchdog.longest(now);
  heartbeat.poll(now, watchdog.currentTool(), longest ? longest.elapsedMs : null);

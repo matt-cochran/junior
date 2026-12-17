@@ -713,3 +713,28 @@ test('Task Jev provider overrides the project pin without changing the executor 
  assert.equal(r.jev.gateway,'openrouter');
  assert.equal(piClassifiers,1);
 });
+
+test('#362 and #338: oversized ancillary context is reduced and identical preflight answers are reused', async (t) => {
+ const root=mkdtempSync(join(tmpdir(),'junior-preflight-budget-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const {budgetedClassifier}=await import('./worker-gates.ts');
+ const {GATEWAYS}=await import('./gateway.ts');
+ let calls=0;
+ const classify=budgetedClassifier(async ({state,questions})=>{
+  calls++;
+  assert.equal(state.deliverable,'Bounded task');
+  assert.deepEqual(state.acceptance,['Check output']);
+  assert.deepEqual(state.constraints,['Do not modify unrelated files']);
+  assert.deepEqual(state.context,[]);
+  const answers=Object.fromEntries(Object.entries(questions).map(([id,q])=>[id,
+   q.type==='bool' ? {type:'bool',probability:id==='contract_clear'?0.95:0.05} : {type:'choice',choice:Object.keys(q.criteria??{})[0],confidence:0.95}]));
+  return {answers};
+ },'typesafe','fixture',GATEWAYS.typesafe.jev);
+ const contract={deliverable:'Bounded task',acceptance:['Check output'],constraints:['Do not modify unrelated files'],checks:[]};
+ const opts={cacheRoot:root,context:[{path:'large.md',text:'x'.repeat(100000)}]};
+ const first=await assessPreflight(contract,classify,opts);
+ const second=await assessPreflight(contract,classify,opts);
+ assert.equal(first.status,second.status);
+ assert.deepEqual(first.answers,second.answers);
+ assert.equal(calls,1);
+});
