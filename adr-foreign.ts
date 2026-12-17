@@ -148,10 +148,10 @@ function frontMatterValue(block: string, key: string): string | null {
 }
 
 function readStatus(markdown: string, body: string, block: string | null): AdrStatus {
-  const lineOrSection = bodyStatus(body);
-  if (lineOrSection !== null) return cleanStatus(lineOrSection);
   const yaml = block === null ? null : frontMatterValue(block, 'status');
-  return yaml === null ? 'proposed' : cleanStatus(yaml);
+  if (yaml !== null) return cleanStatus(yaml);
+  const lineOrSection = bodyStatus(body);
+  return lineOrSection === null ? 'proposed' : cleanStatus(lineOrSection);
 }
 
 function cleanDateValue(raw: string): string {
@@ -306,8 +306,11 @@ function foreignId(path: string, config?: {filePattern?: string}): { id: string;
  * single rule keeps the whole section up to 4,000 characters.
  */
 export function parseForeignAdr(markdown: string, path = '', config?: {filePattern?: string}): Adr {
-  const { id, number } = foreignId(path, config);
+  const identity = foreignId(path, config);
   const front = frontMatter(markdown);
+  const explicit = front && frontMatterValue(front.block, 'id');
+  const id = explicit && /^ADR-\d+(?:-[A-Za-z0-9]+)*[a-z]?$/.test(explicit) ? explicit : identity.id;
+  const number = identity.number;
   const body = front === null ? markdown : front.body;
   const title = stripTitleNumber(firstHeading(body));
   const decision = section(body, ['Decision', 'Decision Outcome']);

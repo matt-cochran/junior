@@ -132,10 +132,15 @@ export type CompactHandoff = {
  };
  /** Analysis-only handback detail: the required report path and whether it was
   * present. Null for implementation workflows. */
+ reportBudgetPlan?: unknown;
  analysis: {
   workflow: string;
   report: string | null;
   reportPresent: boolean;
+  incomplete?: boolean;
+  checkpoint?: string;
+  completedItems?: unknown[];
+  remainingItems?: unknown[];
  } | null;
  /** Report-only QA review detail: the subject result and the grounded context
   * artifact. Null for non-QA workflows. */
@@ -296,7 +301,8 @@ export function unresolvedIssues(result: any): string[] {
  const criterionById = new Map<string, any>(criteria.map((c: any) => [String(c?.id), c]));
  for (const id of (Array.isArray(post?.gapIds) ? post.gapIds : [])) out.push(unresolvedCriterion('gap', criterionById.get(String(id)) ?? { id }));
  for (const id of (Array.isArray(post?.uncertainIds) ? post.uncertainIds : [])) out.push(unresolvedCriterion('uncertain', criterionById.get(String(id)) ?? { id }));
- if (result?.outputTruncated || result?.receipt?.outputTruncated) out.push('worker output truncated at the cap');
+ const budgetStop = result?.budget ?? result?.outputBreakdown?.budget;
+ if ((result?.outputTruncated || result?.receipt?.outputTruncated) && !['budget_exceeded','needs_manager_scope'].includes(budgetStop?.stopReason)) out.push('worker output truncated at the cap');
  else if (result?.receipt?.malformed) out.push(`malformed event lines: ${(result.receipt.malformedLines || []).join(', ')}`);
  if (result?.runtime?.timedOut) out.push('tool execution timed out');
  if (result?.runtime?.deadlineExceeded) out.push('total wall deadline exceeded');
@@ -509,6 +515,9 @@ export function compactHandoff(result: any): CompactHandoff {
  const budget = r.budget ?? r.outputBreakdown?.budget ?? null;
  const phaseAccounting = r.phaseAccounting ?? r.outputBreakdown?.phaseAccounting ?? null;
  const analysis = compactAnalysis(r, report);
+ if (analysis && r.analysis?.incomplete === true) Object.assign(analysis, {
+  incomplete:true, checkpoint:r.analysis.checkpoint, completedItems:r.analysis.completedItems, remainingItems:r.analysis.remainingItems,
+ });
  const review = compactReview(r);
  return {
   ...(r.handoff ? {handoff:r.handoff} : {}),
@@ -539,6 +548,7 @@ export function compactHandoff(result: any): CompactHandoff {
   output: compactOutput(r),
   budget,
   phaseAccounting,
+  ...(r.reportBudgetPlan ? {reportBudgetPlan:r.reportBudgetPlan} : {}),
   model: compactModel(r, cost),
   runtime: compactRuntime(r),
   analysis,

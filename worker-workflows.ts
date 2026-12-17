@@ -7,6 +7,8 @@
 // separate from the gate pass/block status.
 
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { acceptanceText, acceptanceWhen } from './worker-contract.ts';
 // The confidence threshold is still defined in worker.ts (seam X4 owns that
 // range). It is imported as a live binding and only read when a workflow
 // decision is made, after every module in the cycle has finished evaluating.
@@ -77,6 +79,32 @@ export function reportEvidence(text:string, path:string, limits?:{maxExcerptByte
   excerpt=lineEnd>=0 ? cut.slice(0,lineEnd+1) : cut;
  }
  return { path, outline, excerpt, bytes, truncated };
+}
+
+export function reportItems(task: any) {
+ const acceptance = Array.isArray(task.acceptance) ? task.acceptance : [];
+ const explicit = acceptance.every((item:any)=>typeof item?.id==='string' && /^AC\d+$/.test(item.id));
+ return acceptance.map((item: any, index: number) => ({
+  id: explicit ? item.id : `AC${index + 1}`, text: acceptanceText(item), ...(typeof item?.id==='string' ? {criterionId:item.id} : {}), ...(acceptanceWhen(item) ? {when: acceptanceWhen(item)} : {}),
+ }));
+}
+
+/** Produce a resumable index of evidence actually present in the artifact.
+ * A section is a candidate for independent review, never accepted work. */
+export function reportCheckpoint(task: any, source: string, path: string) {
+ const items = reportItems(task);
+ const fingerprint = createHash('sha256').update(JSON.stringify([task.id, task.deliverable, items, task.constraints ?? []])).digest('hex');
+ const sections = [...source.matchAll(/^## \[(AC\d+)\][^\n]*\n([\s\S]*?)(?=^## |$(?![\s\S]))/gm)];
+ const completed = items.flatMap((item: {id:string;text:string}) => {
+  const matching = sections.filter((section) => section[1] === item.id && section[2].trim() !== '');
+  if (matching.length !== 1) return [];
+  const section = matching[0]!;
+  const references = [...new Set(section[2].match(/(?:[\w.-]+\/)*[\w.-]+\.[\w]+:\d+(?:-\d+)?/g) ?? [])];
+  if (!references.length) return [];
+  return [{...item, evidence: references, sectionHash: createHash('sha256').update(section[0]).digest('hex'), status:'needs_independent_review' as const}];
+ });
+ const remaining = items.filter((item: {id:string}) => !completed.some((record: {id:string}) => record.id === item.id));
+ return {schemaVersion:1, fingerprint, report:path, completed, remaining};
 }
 
 /** Recognize the fixed criteria that a run's change set alone can settle:

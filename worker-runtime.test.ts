@@ -807,3 +807,29 @@ test('junior validate warns to split a contract with eleven acceptance criteria'
 });
 
 
+
+test('#369: budget stop preserves a partial report and reports the true limiting resource',async()=>{
+ const repo=gitRepo();commitFile(repo,'a.txt','base\n');
+ const fake=makeFakeChild();
+ const t=okTask(repo,{id:'report-budget-error',workflow:'recon',acceptance:['first item','second item'],budget:{maxToolCalls:5,maxTotalTokens:400000,mode:'enforce'}});
+ const p=run(t,false,{spawnChild:(_command:string,args:string[])=>{
+  const path=/exact artifact path: ([^\n]+)/.exec(args.at(-1)!)?.[1];
+  assert.ok(path);
+  writeFileSync(path,'# Report\n## [AC1] First\nEvidence a.txt:1\n');
+  queueMicrotask(()=>{
+   for(let i=0;i<6;i++)fake.emit({type:'tool_execution_start',toolCallId:'read'+i,toolName:'read',args:{path:'a.txt'}});
+   fake.end(0);
+  });
+  return fake.child;
+ }});
+ const result=await p;
+ assert.equal(result.status,'budget_exceeded');
+ assert.match(result.workerError,/maxToolCalls/);
+ assert.equal(result.analysis.incomplete,true);
+ assert.deepEqual(result.analysis.completedItems.map((item:any)=>item.id),['AC1']);
+ assert.deepEqual(result.analysis.remainingItems.map((item:any)=>item.id),['AC2']);
+ assert.ok(existsSync(result.analysis.checkpoint));
+ const compact=compactHandoff(result);
+ assert.equal(compact.analysis?.incomplete,true);
+ assert.ok(!compact.unresolved.some((line:string)=>line.includes('accumulation cap')));
+});

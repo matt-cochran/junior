@@ -8,6 +8,7 @@ interface FeedbackIo { out(line: string): void; err(line: string): void }
 const USAGE = [
   'Usage: junior feedback record <outbox> <tenant> <project> <observations.json>',
   '       junior feedback drain <outbox> <tenant> <project> -- <mcp-bridge> [args...]',
+  '       junior feedback retry <outbox> <tenant> <project> <blocked-event-id>',
 ].join('\n');
 const MAX_INPUT_BYTES = 1024 * 1024;
 const MAX_RECORDS = 100;
@@ -46,8 +47,9 @@ export async function runFeedbackCommand(
     return 0;
   }
   const recordPath = sub === 'record' && argv.length === 5 ? separator : undefined;
+  const retryId = sub === 'retry' && argv.length === 5 ? separator : undefined;
   const canDrain = sub === 'drain' && separator === '--' && command;
-  if (!path || !tenantId || !projectId || (!recordPath && !canDrain)) {
+  if (!path || !tenantId || !projectId || (!recordPath && !canDrain && !retryId)) {
     io.err(USAGE);
     return 2;
   }
@@ -58,6 +60,15 @@ export async function runFeedbackCommand(
   } catch {
     io.err(JSON.stringify({ error: 'outbox_unavailable' }));
     return 2;
+  }
+
+  if (retryId) {
+    const queued = outbox.retryBlocked(retryId, projectId, {
+      tenantId, allowedProjectIds:[projectId], scopes:['feedback:write'],
+      principalKind:'service', actorId:'local-feedback-retry', grantId:'local-feedback-retry',
+    });
+    io.out(JSON.stringify({queued,eventId:retryId}));
+    return queued ? 0 : 1;
   }
 
   if (recordPath) {

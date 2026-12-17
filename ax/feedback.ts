@@ -422,6 +422,21 @@ export class FeedbackOutbox {
     });
   }
 
+  /** Explicitly retry one previously rejected observation after the operator
+   * resolves its remote consent or capability issue. The original identity
+   * and evidence are preserved; draining still requires remote authorization. */
+  retryBlocked(eventId: string, projectId: string, principal: FeedbackPrincipal): boolean {
+    authorizeFeedback(principal, {tenantId: principal.tenantId, productId: projectId});
+    return this.transact((snapshot) => {
+      const entry = snapshot.entries.find(({event, state}) => state === 'blocked'
+        && event.tenantId === principal.tenantId && event.productId === projectId && event.eventId === eventId);
+      if (!entry) return false;
+      entry.state = 'pending';
+      entry.nextAttemptAt = null;
+      return true;
+    });
+  }
+
   entries(tenantId?: string): FeedbackOutboxEntry[] {
     return this.store.load().entries.filter((entry) => tenantId === undefined || entry.event.tenantId === tenantId);
   }

@@ -1,7 +1,7 @@
 import { DEFAULT_OPENROUTER_API_BASE, resolveOpenRouterApiBase } from './openrouter-endpoint.ts';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { runSync } from './spawn-sync.ts';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join, dirname, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadPlaybooks } from './playbooks.ts';
@@ -11,6 +11,7 @@ import { resolveApiKeyFromEnvironment, readOpenRouterAuthFile, openRouterAuthPat
 import { GATEWAYS, resolveJevGateway, validateJevProvider, type JevProvider, type GatewayDeps, type ResolvedJevGateway, type ProviderErrorKind, type JevProviderCapabilities } from './gateway.ts';
 import { BudgetViolation, applyCapabilityOverrides, budgetRequest, createJevTransport, measureRequest, validateCapabilityOverrides, type JevTransport } from './jev-transport.ts';
 import { readDataPolicy } from './data-policy.ts';
+import { repoStoreDirFor } from './repo-scope.ts';
 import type { ClarifyDeps } from './clarify.ts';
 import type { PiCapabilities } from './pi-isolation.ts';
 import { systemClock, type Clock, type ClockTimer } from './clock.ts';
@@ -210,7 +211,7 @@ async function invokeClassifier(
  }
 }
 
-type PreflightOpts = { workflowQuestion?:boolean; modelProfiles?:Record<string,string>; timeoutMs?:number; context?:ResolvedContextEntry[]; maxQuestions?:number; clock?:Clock };
+type PreflightOpts = { workflowQuestion?:boolean; modelProfiles?:Record<string,string>; timeoutMs?:number; context?:ResolvedContextEntry[]; maxQuestions?:number; clock?:Clock; cacheRoot?:string };
 type BoolVerdict = ReturnType<typeof boolVerdict>;
 
 function preflightState(t:any, opts:PreflightOpts) {
@@ -266,7 +267,7 @@ function preflightQuestions(t:any, opts:PreflightOpts):{ questions:Record<string
   },
   contract_clear: {
    type:'bool',
-   instructions:'Is the contract (deliverable, acceptance criteria, constraints, checks) clear and unambiguous enough to implement without guessing?',
+   instructions:'Is the contract (deliverable, acceptance criteria, constraints, checks) clear and unambiguous enough to implement without guessing? Treat prior clarification answers recorded in constraints as evidence; only flag a remaining ambiguity that those answers and the independent checks do not settle.',
    criteria:{ true:'Clear and implementable', false:'Ambiguous or underspecified' },
   },
   blocking_assumptions: {
@@ -303,7 +304,7 @@ function preflightQuestions(t:any, opts:PreflightOpts):{ questions:Record<string
  };
  questions.assumption_part = {
   type:'choice',
-  instructions:'Which contract element does the unresolved blocking assumption concern? Name the single acceptance criterion, constraint or deliverable whose text the assumption depends on, or none when no element is named. Judge only from the contract text and code context.',
+  instructions:'Which contract element does the unresolved blocking assumption concern, or if the contract is unclear, which specific element remains ambiguous? Name a single acceptance criterion, constraint or deliverable, or none when no element is named. Judge only from the contract text and code context.',
   criteria:assumptionPartCriteria(t),
  };
  // One binary trait question per playbook trait, in the same call. When the
@@ -406,7 +407,34 @@ function traitProbabilitiesFrom(answers:Record<string,any>, catalogTraits:string
 export async function assessPreflight(t:any, classify:GateClassifier, opts:PreflightOpts = {}):Promise<JevPreflight> {
  const state = preflightState(t, opts);
  const { questions, catalogTraits } = preflightQuestions(t, opts);
- const { result, error } = await invokeClassifier(classify, state, questions, opts.timeoutMs, opts.clock);
+ // The core contract remains intact. Optional retrieved excerpts and the hop
+ // handback may be very large; retain only complete core contract fields when
+ // those extra materials would exceed the provider's enforced request limit.
+ const budget = classify.transport?.budget;
+ if (budget && !budgetRequest({state, questions}, budget)) {
+  state.context = [];
+  state.handoff = null;
+ }
+ const trustedRoot = opts.cacheRoot ? repoStoreDirFor(opts.cacheRoot) : null;
+ const cachePath = trustedRoot && classify.transport?.model
+  ? join(trustedRoot,'preflight-cache',createHash('sha256').update(JSON.stringify([classify.transport.provider,classify.transport.model,classify.transport.budget,state,questions])).digest('hex')+'.json')
+  : undefined;
+ let cached:GateClassifierResult|undefined;
+ if (cachePath) {
+  try { cached=JSON.parse(readFileSync(cachePath,'utf8')); } catch {}
+ }
+ const classified = cached && Object.keys(questions).every((id)=>cached?.answers?.[id] !== undefined)
+  ? {result:{...cached,usage:undefined}}
+  : await invokeClassifier(classify, state, questions, opts.timeoutMs, opts.clock);
+ const {result,error} = classified;
+ if (cachePath && !cached && !error && result?.answers && Object.keys(questions).every((id)=>result.answers?.[id] !== undefined)) {
+  const temporary=cachePath+'.'+randomUUID()+'.tmp';
+  try {
+   mkdirSync(dirname(cachePath),{recursive:true});
+   writeFileSync(temporary,JSON.stringify({...result,usage:undefined}));
+   renameSync(temporary,cachePath);
+  } catch {} finally { try { rmSync(temporary,{force:true}); } catch {} }
+ }
  const answers = result?.answers ?? {};
  const confidence:Record<string,number|null> = {};
  for (const k of Object.keys(questions)) confidence[k] = answerConfidence(answers[k]);
@@ -420,7 +448,8 @@ export async function assessPreflight(t:any, classify:GateClassifier, opts:Prefl
  if (!error) {
   try { routing = routeTools(traitProbabilities); } catch { routing = null; }
  }
- const detail = clarifyDetail(state, contractPartVerdict(answers.contract_part));
+ const unclearElement = clear.verdict !== 'true' ? namedAssumptionElement(t, answers.assumption_part) : null;
+ const detail = unclearElement ? {part:{name:unclearElement.part,probability:assumptionPartChoice(answers.assumption_part)?.confidence ?? null},excerpt:unclearElement.text.slice(0,600),questions:[`What remains ambiguous or cannot be independently checked in ${unclearElement.id}: ${unclearElement.text.slice(0,600)}?`]} : clarifyDetail(state, contractPartVerdict(answers.contract_part));
  const assumption = assumptionAttention(t, answers.assumption_part);
  const attention = preflightAttention(error, frontier, clear, assumptions, routing, detail, assumption);
  const base = { attention, answers, confidence, usage, reportedProvider:result?.provider, reportedModel:result?.model };
