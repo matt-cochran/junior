@@ -52,7 +52,7 @@ import { openJudgementCache } from './adr-cache.ts';
 import { buildWholeChangeSubject } from './adr-change.ts';
 import { systemClock } from './clock.ts';
 import {
-  output, errorOutput, failure, valueAfter, flagSet, currentNow, readingDate, latestPath, judgementCachePath,
+  output, errorOutput, failure, valueAfter, flagSet, currentNow, readingDate, latestPath, judgementCachePath, findingPath,
   type AdrCliDeps,
 } from './adr-cli-common.ts';
 
@@ -198,11 +198,11 @@ function wholeChangeSubject(argv: string[], deps: AdrCliDeps, isExcluded: (path:
 
 function findingId(finding: AdrGateFinding): string {
   const { stage, subject, deliverable, adrId, adrHash, ruleId, target, verdict, location, evidence, evidenceHash } = finding;
-  const identity = JSON.stringify([stage, subject, deliverable, adrId, adrHash, ruleId, target, verdict, location, evidence, evidenceHash]);
+  const identity = JSON.stringify([stage, subject, deliverable, adrId, adrHash, ruleId, target, verdict, evidenceHash ?? [location, evidence]]);
   return `F-${createHash('sha256').update(identity).digest('hex').slice(0, 24)}`;
 }
 
-function ticketFromDraft(path: string, now: Date): Ticket {
+function ticketFromDraft(path: string): Ticket {
   const body = readFileSync(path, 'utf8');
   const lines = body.split(/\r?\n/);
   return {
@@ -212,7 +212,7 @@ function ticketFromDraft(path: string, now: Date): Ticket {
     body: lines.slice(1).join('\n'),
     labels: [],
     acceptance: extractAcceptance(body),
-    updatedAt: now.toISOString(),
+    updatedAt: lstatSync(path).mtime.toISOString(),
   };
 }
 
@@ -307,7 +307,7 @@ async function checkTicketStage(
 
   let ticket: Ticket;
   if (draft) {
-    ticket = ticketFromDraft(draft, currentNow(deps));
+    ticket = ticketFromDraft(draft);
   } else {
     let adapter = deps.adapter;
     if (!adapter) {
@@ -342,7 +342,9 @@ async function checkGateStage(
     if (flagSet(argv, '--all-files')) return failure(output(deps), '--all-files requires --stage implementation');
     const input = valueAfter(argv, '--input');
     if (!input) return failure(output(deps), 'check --stage design needs --input <file>');
-    subjects = [{target: input, text: readFileSync(input, 'utf8')}];
+    const text = readFileSync(input, 'utf8');
+    const scopeFiles = [...new Set([...text.matchAll(/`([\w.-]+(?:\/[\w.*-]+)+\.(?:tsx?|jsx?|cs|py|go|rs|java|json|yaml|yml|sql))`/gi)].map((match) => match[1]!))];
+    subjects = [{target: input, text, ...(scopeFiles.length ? {scopeFiles} : {})}];
   } else if (flagSet(argv, '--all-files')) {
     if (['--base', '--result', '--whole-change'].some((flag) => flagSet(argv, flag))) {
       return failure(output(deps), '--all-files checks the current tracked files and cannot be combined with --base, --result or --whole-change');
@@ -534,6 +536,17 @@ function reportCheck(
   };
 
   mkdirSync(dirname(latestPath(root)), {recursive: true});
+  for (const finding of findings) {
+    const archive = findingPath(root, finding.id)!;
+    mkdirSync(dirname(archive), {recursive: true});
+    const temporaryArchive = `${archive}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(temporaryArchive, JSON.stringify(finding));
+      renameSync(temporaryArchive, archive);
+    } finally {
+      rmSync(temporaryArchive, {force: true});
+    }
+  }
   const compact = compactDocument(document);
   const path = latestPath(root);
   const temporary = `${path}.${randomUUID()}.tmp`;

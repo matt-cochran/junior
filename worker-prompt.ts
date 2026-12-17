@@ -2,7 +2,7 @@ import { dirname } from 'node:path';
 import { briefMdPath, briefPath } from './prepare.ts';
 import type { ToolRoute } from './tool-routing.ts';
 import type { ResumeInfo } from './worker-resume.ts';
-import { COMMON_PROMPT_BLOCK, WORKFLOW_PROMPT_BLOCKS, type ExplicitWorkflow } from './worker-workflows.ts';
+import { COMMON_PROMPT_BLOCK, WORKFLOW_PROMPT_BLOCKS, reportItems, type ExplicitWorkflow } from './worker-workflows.ts';
 import { codeContextBlock, boundedContextBlock, type ResolvedContextEntry } from './worker-contract.ts';
 
 /** Fixed report requirement block for the report-only QA workflow. */
@@ -135,6 +135,9 @@ export function buildPrompt(t:any, workflow:ExplicitWorkflow, resume?:ResumeInfo
  const bounded=boundedContextBlock(t);
  if (bounded) blocks.push(bounded);
  if (parts.resume) blocks.push(parts.resume);
+ if (reportPath && workflow !== 'prepare') {
+  blocks.push(`Report checkpoints: after each item, immediately persist a section headed "## [ACn]" followed by the item's result and concrete path:line evidence. Keep previously completed sections; do not defer writing until the end. The manager independently verifies the evidence. Items: ${JSON.stringify(reportItems(t))}`);
+ }
  // The contract must name the checkout the worker actually runs in, never the
  // source checkout a worktree run is isolated from.
  const execCwd = executionCwd ?? t?.cwd;

@@ -1,5 +1,7 @@
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { reportCheckpoint, reportItems, analysisReportPath } from './worker-workflows.ts';
 import type { IsolationMode } from './isolation.ts';
 
 // ---------------------------------------------------------------------------
@@ -183,4 +185,83 @@ export function loadReview(t:any, resolvedCwd:string):{ prior?:any; context?:str
  const built=buildReviewContext(prior);
  if (built.error) return {error:built.error};
  return { prior, context:built.text };
+}
+
+/** Reuse a checkpoint only when its original contract and preserved evidence
+ * still match. The new run starts with the prior report, and the manager
+ * continues to own acceptance of each saved section. */
+export function resumeReportCheckpoint(task: any, prior: any) {
+ if (!prior?.analysis?.incomplete || typeof prior.artifactDir !== 'string') return undefined;
+ const report = analysisReportPath(prior.artifactDir);
+ const checkpointPath = join(prior.artifactDir, 'report-checkpoint.json');
+ if (!existsSync(checkpointPath)) return undefined;
+ const old = JSON.parse(readFileSync(checkpointPath,'utf8'));
+ const source = existsSync(report) ? readFileSync(report,'utf8') : '';
+ const current = reportCheckpoint(task, source, report);
+ if (old.fingerprint !== current.fingerprint || JSON.stringify(old.completed) !== JSON.stringify(current.completed)) {
+  throw new Error('Report checkpoint no longer matches the original contract or saved evidence.');
+ }
+ const used = prior.outputBreakdown?.budget?.used;
+ const count = current.completed.length;
+ const measured = count && used && [used.toolCalls,used.inputTokens,used.cacheReadTokens,used.outputTokens,used.responseCalls].every(Number.isFinite)
+  ? {toolCalls:Math.ceil(used.toolCalls/count),freshTokens:Math.ceil(used.inputTokens/count),cacheReadTokens:Math.ceil(used.cacheReadTokens/count),outputTokens:Math.ceil(used.outputTokens/count),responseCalls:Math.ceil(used.responseCalls/count)}
+  : undefined;
+ return {source, checkpoint:current, measured};
+}
+
+/** Write a manager-readable cohort proposal. Child budgets remain individually
+ * enforced, and the explicit aggregate forecast identifies additional spend
+ * requiring manager authorization before dispatch. */
+export function writeReportCohortProposal(task:any, remaining:ReturnType<typeof reportItems>, plan:any, dir:string, retained?:ReturnType<typeof resumeReportCheckpoint>) {
+ const children = plan.cohorts.map((ids:string[], index:number) => {
+  const {resumeFrom, repairFrom, plan:priorPlan, ...base} = task;
+  const acceptance = ids.map((id)=> {
+   const item = remaining.find((entry:any)=>entry.id === id);
+   if (!item) throw new Error(`Unknown report item ${id}`);
+   const original = task.acceptance[reportItems(task).findIndex((entry:any)=>entry.id === id)];
+   return {...(typeof original === 'object' ? original : {text:original}), id};
+  });
+  const contract = {...base,id:`${task.id}-cohort-${index+1}`,acceptance,budget:{...plan.budget}};
+  const path=join(dir,`report-cohort-${index+1}.json`);
+  writeFileSync(path,JSON.stringify(contract,null,2));
+  return {id:contract.id,path,items:ids,budget:contract.budget};
+ });
+ const aggregateBudget=Object.fromEntries(Object.entries(plan.budget).filter(([,limit])=>typeof limit==='number').map(([field,limit])=>[field,(limit as number)*children.length]));
+ const path=join(dir,'report-cohorts.json');
+ const retainedPath=retained ? join(dir,'retained-report.md') : undefined;
+ if (retainedPath && retained) writeFileSync(retainedPath,retained.source);
+ writeFileSync(path,JSON.stringify({schemaVersion:1,originalId:task.id,items:reportItems(task),children,forecast:plan.forecast,aggregateBudget,requiresManagerAuthorization:true,
+  ...(retainedPath && retained ? {retained:{report:retainedPath,items:retained.checkpoint.completed}} : {})},null,2));
+ return {path,children,aggregateBudget,requiresManagerAuthorization:true};
+}
+
+export function assembleReportCohorts(proposalPath:string, resultPaths:string[]):string {
+ const proposal=JSON.parse(readFileSync(proposalPath,'utf8'));
+ if (proposal.schemaVersion!==1 || !Array.isArray(proposal.items) || !Array.isArray(proposal.children)) throw new Error('Invalid report cohort proposal');
+ const sections=new Map<string,string>();
+ const seenChildren=new Set<string>();
+ if (proposal.retained) {
+  const source=readFileSync(proposal.retained.report,'utf8');
+  const matches=[...source.matchAll(/^## \[(AC\d+)\][^\n]*\n([\s\S]*?)(?=^## |$(?![\s\S]))/gm)];
+  for (const item of proposal.retained.items) {
+   const matchesForItem=matches.filter((match)=>match[1]===item.id);
+   if (matchesForItem.length!==1 || createHash('sha256').update(matchesForItem[0]![0]).digest('hex')!==item.sectionHash) throw new Error('Retained report evidence changed.');
+   sections.set(item.id,matchesForItem[0]![0]);
+  }
+ }
+ for (const path of resultPaths) {
+  const result=JSON.parse(readFileSync(path,'utf8'));
+  const child=proposal.children.find((entry:any)=>entry.id===result.id);
+  if (!child || seenChildren.has(child.id) || result.status!=='ready_for_review'
+    || result.analysis?.reportPresent!==true || typeof result.artifactDir!=='string') throw new Error('A cohort result is missing, duplicated or incomplete.');
+  seenChildren.add(child.id);
+  const source=readFileSync(analysisReportPath(result.artifactDir),'utf8');
+  const matches=[...source.matchAll(/^## \[(AC\d+)\][^\n]*\n([\s\S]*?)(?=^## |$(?![\s\S]))/gm)];
+  for (const match of matches) {
+   if (!child.items.includes(match[1]) || sections.has(match[1]!) || !/(?:[\w.-]+\/)*[\w.-]+\.[\w]+:\d+/.test(match[2]!)) throw new Error('A cohort contains unexpected, duplicated or unevidenced acceptance items.');
+   sections.set(match[1]!,match[0]);
+  }
+ }
+ if (seenChildren.size!==proposal.children.length || proposal.items.some((item:any)=>!sections.has(item.id))) throw new Error('Report cohort assembly is incomplete.');
+ return '# Combined report — pending independent review\n\n'+proposal.items.map((item:any)=>sections.get(item.id)).join('\n\n');
 }

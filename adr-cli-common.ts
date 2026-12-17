@@ -2,6 +2,7 @@
 
 import { ADR_REPORT_DIR } from './adr-config.ts';
 import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { systemClock, type Clock } from './clock.ts';
 import type { GateClassifier } from './worker.ts';
 import type { TicketAdapter } from './tickets.ts';
@@ -61,4 +62,25 @@ export function latestPath(root: string): string {
 /** #308: where the ADR check keeps judgements of unchanged units between runs. */
 export function judgementCachePath(root: string): string {
   return join(root, ADR_REPORT_DIR, 'judgements.json');
+}
+
+/** Stable finding IDs identify immutable evidence from a completed check. */
+export function findingPath(root: string, id: string): string | undefined {
+  return /^F-[a-f0-9]{24}$/.test(id) ? join(root, ADR_REPORT_DIR, 'findings', id + '.json') : undefined;
+}
+
+export function readFinding(root: string, id: string): unknown {
+  try {
+    const document = JSON.parse(readFileSync(latestPath(root), 'utf8'));
+    const found = (document.findings ?? []).find((entry: any) => entry?.id === id);
+    if (found) return found;
+  } catch {}
+  const archived = findingPath(root, id);
+  if (!archived) return undefined;
+  try {
+    const found = JSON.parse(readFileSync(archived, 'utf8'));
+    return found?.id === id ? found : undefined;
+  } catch {
+    return undefined;
+  }
 }

@@ -379,7 +379,7 @@ junior adr decide <finding> --revise     # the work goes back to be changed
 Every decision is appended to `.junior/adr-decisions.jsonl`. Commit it so reviewers see each exception
 and its reason. Copy the `F-…` ID from the finding row of the check you reviewed. These IDs bind to
 the rule, target, and reported evidence. Rerun older reports that show positional IDs such as `F1`.
-New finding-level overrides lapse when the checked evidence or ADR changes. The ledger itself does
+New finding-level overrides require reconfirmation when checked evidence or the ADR changes; the earlier applicable decision is shown. Finding IDs from earlier checks remain available in the local findings archive when they have not yet been decided. The ledger itself does
 not change the implementation subject. An override covers one deliverable. A decision that is not standing clears only findings
 that match it on three counts:
 - the same stage;
@@ -395,7 +395,7 @@ To withdraw a decision, append a revocation. The ledger stays append-only:
 junior adr decide --revoke adrd-0123456789ab --by "<who>" --reason "<why>"
 ```
  A standing override (`--standing --expires <date>` or
-`--expires until-adr-change`) also applies to later work until it lapses, and the next run then flags the
+`--expires until-adr-change`) also applies to later runs for its recorded stage and subject or deliverable until it lapses, and the next run then flags the
 finding again, citing the lapsed decision. A ticket-stage decision is shown again at design and
 implementation for the same work, so you can confirm it in one step.
 
@@ -415,8 +415,8 @@ In this form `--adr` names the ADR being decided, so an amendment names its prop
 `--amendment`. The ADR id and rule id must match the ADR files exactly. The decision is stored as one ledger
 entry whose `target` is `*` (and whose `ruleId` is also `*` without `--rule`). It covers every finding of
 that rule in the last check and any target a later check flags for the same rule. Like a per-finding
-decision, it applies to the same deliverable, or, with `--standing --expires`, to later work until it
-lapses. The latest matching entry wins, so a later per-finding decision still overrides it for its own
+decision, it applies to the same deliverable, or, with `--standing --expires`, to later runs within that recorded stage and scope until it
+lapses. An explicitly unscoped standing rule can govern future work within its selected stage. The latest matching entry wins, so a later per-finding decision still overrides it for its own
 target. The command prints the decision id and how many findings of the last check it covers. If the last
 check has no finding for that rule, it refuses unless the decision is standing; with no check to read the
 stage from, pass `--stage design|implementation|ticket`.

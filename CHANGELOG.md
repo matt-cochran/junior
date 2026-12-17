@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-17
+
+### Added
+
+- Forecast multi-item report execution against approved budgets, generate independently scoped cohort contracts for manager authorization, and assemble completed cohort reports using `junior report assemble` (#370).
+- Preserve report item evidence and outstanding work in a resumable checkpoint, with the real exceeded budget field and projected remaining budget in the runtime receipt (#369).
+
+### Fixed
+
+- Preserve Journeeze batch-level consent refusals and allow explicit retry of scoped blocked feedback after consent is restored (#341).
+- Keep ADR decisions scoped to their stage and subject, and require explicit reconfirmation when evidence changes; earlier undecided findings remain available after subsequent checks (#343, #364, #365, #366).
+- Preserve explicit amendment identities and front matter statuses, select design rules by named paths, identify build/test tooling to ADR judges, cache repeated checks and stabilize evidence hashes across shifted diff hunks (#342, #344, #349, #367, #368).
+- Bound optional Jev preflight context, reuse complete judgments for unchanged contracts within the protected repository store, report specific unresolved contract elements, and clarify missing session diagnostics (#338, #362, #363).
+- Verify durable clarification replay, conflict handling and cross-process serialization, and ensure settled clarification cannot bypass the independent clarity gate (#339, #340). Verify existing plan lane checks (#352).
+
 ## [0.27.0] - 2026-12-15
 
 ### Added

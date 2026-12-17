@@ -568,7 +568,7 @@ function deliverableFindings(deliverable: Record<string, any>, ctx: DeliverableC
   const files = ownedFiles(deliverable);
 
   if (files.length === 0) {
-    findings.push(finding('NO_OWNED_FILES', 'warning', [id], `${id} owns no files and cannot be parallelized safely`));
+    findings.push(finding('NO_OWNED_FILES', 'error', [id], `${id} must declare owned_files before Junior can lease it`));
   }
 
   const hours = likelyHours(deliverable);
@@ -637,6 +637,16 @@ function deliverableFindings(deliverable: Record<string, any>, ctx: DeliverableC
   const scopedFiles = files.map((file) =>
     repo && file.startsWith(`${repo}:`) ? file.slice(repo.length + 1) : file,
   );
+  const unrooted = scopedFiles.filter((file) => {
+    const portable = file.replace(/\\/g, '/');
+    const normalized = path.posix.normalize(portable);
+    return path.posix.isAbsolute(portable) || /^[A-Za-z]:/.test(portable) ||
+      portable.includes(':') || !portable.trim() || normalized === '.' ||
+      normalized === '..' || normalized.startsWith('../');
+  });
+  if (unrooted.length > 0) {
+    findings.push(finding('OWNED_FILE_UNROOTED', 'error', [id], `${id} has file claims outside its checkout: ${unrooted.join(', ')}`));
+  }
   const lintTarget: Record<string, any> = {
     ...junior,
     cwd: typeof junior.cwd === 'string' && junior.cwd.trim() ? junior.cwd : repoCwd || cwd,
@@ -681,7 +691,15 @@ export function checkPlanForJunior(plan: unknown, opts: PlanCheckOptions = {}): 
   const hotFiles = opts.hotFiles ?? HOT_FILES;
   const registeredTests = opts.registeredTests;
   const deliverables = deliverablesOf(plan);
-  const agent = deliverables.filter(isAgentDeliverable);
+  const completed = new Set<string>();
+  if (isRecord(opts.status)) {
+    for (const row of asArray(opts.status.deliverables)) {
+      if (Array.isArray(row) && isRecord(row[1]) && row[1].status === 'complete') completed.add(text(row[0]));
+    }
+  }
+  const agent = deliverables.filter((deliverable) =>
+    isAgentDeliverable(deliverable) && !completed.has(text(deliverable.id)),
+  );
   // Ancestry spans every deliverable, so an order through a manager-owned step still counts.
   const byId = new Map(deliverables.map((deliverable) => [text(deliverable.id), deliverable]));
   const planApprovedProfiles = approvedProfilesOf(plan);
@@ -701,6 +719,20 @@ export function checkPlanForJunior(plan: unknown, opts: PlanCheckOptions = {}): 
   for (const deliverable of agent) deliverableFindings(deliverable, ctx, findings);
 
   sharedFileFindings(agent, byId, findings);
+
+  const agentIds = new Set(agent.map((deliverable) => text(deliverable.id)));
+  for (const edge of vetPlanEdges(plan).findings) {
+    if (!agentIds.has(edge.to)) continue;
+    const artifact = text(byId.get(edge.from)?.metadata?.artifact).trim();
+    if (edge.consumes.trim() && edge.consumes.trim() === artifact) {
+      findings.push(finding('EDGE_CONSUMES_PRODUCER_DESCRIPTION', 'warning', [edge.to, edge.from],
+        `${edge.to} repeats ${edge.from}'s deliverable description; name the specific output it consumes`));
+    } else if (edge.verdict !== 'supported') {
+      const reason = edge.counterfactual.find((item) => !item.supports)?.detail;
+      findings.push(finding(edge.verdict === 'refuted' ? 'EDGE_VET_REFUTED' : 'EDGE_VET_UNCERTAIN', 'warning', [edge.to, edge.from],
+        `${edge.to} depends on ${edge.from || 'an unnamed prerequisite'} without supporting evidence${reason ? `: ${reason}` : ''}`));
+    }
+  }
 
   const criticalPath = criticalPathReport(plan, deliverables, agent.length, maxHours, opts);
   findings.push(...criticalPath.risks);
@@ -813,6 +845,46 @@ function planReposIn(cwd: string): Record<string, string> | undefined {
     if (typeof value === 'string' && value) out[name] = value;
   }
   return out;
+}
+
+/** Check selected unfinished CPM lines without exporting or editing their definitions. */
+export async function checkActivePlanLines(
+  cwd: string,
+  maxHours: number,
+  readCpm: (method: string, arguments_: Record<string, unknown>) => Promise<unknown>,
+) {
+  const result = await readCpm('plan.list', {});
+  if (!Array.isArray(result)) throw new Error('CPM plan.list did not return project lines');
+  const root = fs.realpathSync(cwd);
+  const registeredTests = registeredTestsIn(root);
+  const repos = planReposIn(root);
+  const lines = [];
+  for (const line of result) {
+    if (!isRecord(line) || line.project !== root || line.archived === true) continue;
+    const selected = asArray(line.variants).find((variant) => isRecord(variant) && variant.selected === true);
+    if (!isRecord(selected) || selected.archived === true || selected.plan_complete === true) continue;
+    const name = text(line.name);
+    const variant = text(selected.variant);
+    const planId = text(selected.plan_id);
+    const source = text(selected.source_path);
+    try {
+      if (!planId || !source) throw new Error('the line has no tracked plan file');
+      const status = await readCpm('plan.status', { plan_id: planId });
+      if (!isRecord(status) || status.definition_drift !== false) {
+        throw new Error('the tracked definition could not be verified against CPM; reconcile it before leasing');
+      }
+      const file = fs.realpathSync(path.resolve(root, source));
+      const relative = path.relative(root, file);
+      if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+        throw new Error('the tracked plan file is outside the project');
+      }
+      const plan = JSON.parse(fs.readFileSync(file, 'utf8'));
+      lines.push({ name, variant, planId, source, ...checkPlanForJunior(plan, { cwd: root, maxHours, registeredTests, repos, status }) });
+    } catch (error) {
+      lines.push({ name, variant, planId, source, ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { ok: lines.every((line) => line.ok), lines };
 }
 
 /** Thin CLI shell for `junior plan check|contracts`; prints its own JSON. */

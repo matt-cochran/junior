@@ -47,6 +47,7 @@ export type BudgetAccounting = {
  readScope: ReadScopeLimit | null;
  mode: 'warn' | 'enforce';
  used: Omit<PhaseAccounting, 'phase'>;
+ remaining?: Partial<Record<keyof BudgetLimits,number>>;
  exceeded: boolean;
  exceededField: string | null;
  stopReason: string | null;

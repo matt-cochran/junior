@@ -726,3 +726,37 @@ test('Cancellation completes kill escalation before returning handback',async()=
 });
 
 
+
+import { reportCheckpoint } from './worker-workflows.ts';
+test('#369: partial report checkpoint preserves evidence and remaining items', () => {
+ const t={id:'report',deliverable:'research',acceptance:['one','two','three']};
+ const checkpoint=reportCheckpoint(t,'# Report\n## [AC1] first\nEvidence src/a.ts:5-9\n## [AC2] missing evidence\nUnknown','/tmp/report.md');
+ assert.deepEqual(checkpoint.completed.map((x:any)=>x.id),['AC1']);
+ assert.deepEqual(checkpoint.remaining.map((x:any)=>x.id),['AC2','AC3']);
+ assert.equal(checkpoint.completed[0].status,'needs_independent_review');
+});
+
+test('#370: a report exceeding the approved forecast returns cohorts before spawning',async()=>{
+ let spawned=false;
+ const t=task(0,{workflow:'recon',provider:'openrouter',model:COMMODITY_MODEL,acceptance:Array.from({length:14},(_,i)=>'Review item '+i),budget:{maxToolCalls:20,maxTotalTokens:400000}});
+ const r=await run(t,false,{spawnPi:()=>{spawned=true;throw Error('unexpected worker');}});
+ assert.equal(spawned,false);
+ assert.equal(r.status,'needs_review');
+ assert.equal(r.reportBudgetPlan.proposal.children.length,2);
+ assert.equal(r.analysis.remainingItems.length,14);
+ assert.equal(r.reportBudgetPlan.budget.maxToolCalls,20);
+ assert.ok(existsSync(r.reportBudgetPlan.proposal.path));
+});
+
+test('#370: a sufficient report budget launches and completes an artifact',async()=>{
+ const t=task(0,{workflow:'recon',provider:'openrouter',model:COMMODITY_MODEL,acceptance:['Review item one','Review item two'],budget:{maxToolCalls:10,maxTotalTokens:400000}});
+ const r=await run(t,false,{spawnPi:(_command:string,args:string[])=>{
+  const path=/exact artifact path: ([^\n]+)/.exec(args.at(-1)!)?.[1];
+  assert.ok(path);
+  writeFileSync(path,'# Report\n## [AC1] First\nEvidence src/a.ts:1\n## [AC2] Second\nEvidence src/b.ts:2\n');
+  return {status:0,stdout:stream({type:'session',id:SESSION_A},assistant(),{type:'agent_settled'}),stderr:''};
+ }});
+ assert.equal(r.status,'ready_for_review');
+ assert.equal(r.reportBudgetPlan.needsSubdivision,false);
+ assert.equal(r.analysis.reportPresent,true);
+});

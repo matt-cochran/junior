@@ -10,7 +10,7 @@ import {
   type AdrGateFinding, type GateDecisionInput,
 } from './adr-gate.ts';
 import {
-  output, failure, valueAfter, flagSet, latestPath, currentNow,
+  output, failure, valueAfter, flagSet, latestPath, currentNow, readFinding,
   type AdrCliDeps,
 } from './adr-cli-common.ts';
 
@@ -43,15 +43,18 @@ export async function runDecide(argv: string[], deps: AdrCliDeps): Promise<numbe
     return failure(out, 'positional finding IDs are unsafe after another check; rerun adr check and use its F-… ID');
   }
 
-  let document: any;
+  const finding = readFinding(root, id) as AdrGateFinding | undefined;
+  if (!finding) return failure(out, `unknown finding ${id}; searched ${latestPath(root)} and its findings archive`);
+  let current = false;
   try {
-    document = JSON.parse(readFileSync(latestPath(root), 'utf8'));
-  } catch {
-    return failure(out, `no ADR check found at ${latestPath(root)}`);
+    current = JSON.parse(readFileSync(latestPath(root), 'utf8')).findings?.some((entry: any) => entry.id === id) === true;
+  } catch {}
+  if (!current && readLedger(root).some((entry) => !isRevoke(entry) && entry.stage === finding.stage
+    && entry.subject === finding.subject && entry.adrId === finding.adrId && entry.ruleId === finding.ruleId
+    && entry.target === finding.target && entry.evidenceHash === finding.evidenceHash)) {
+    return failure(out, `finding ${id} has already been decided; rerun its check before revising the decision`);
   }
 
-  const finding = (document.findings ?? []).find((entry: any) => entry?.id === id) as AdrGateFinding | undefined;
-  if (!finding) return failure(out, `unknown finding ${id}`);
 
   let by = 'unknown';
   if (deps.git) {

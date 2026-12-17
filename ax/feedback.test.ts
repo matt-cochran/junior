@@ -271,3 +271,25 @@ test('Junior records only authorized project observations and replays local rece
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('#341: a blocked observation can be explicitly retried after consent is restored', async ()=>{
+ const outbox=new FeedbackOutbox();
+ const {eventId}=outbox.record(input({eventId:'retry-me'}),principal());
+ await outbox.drain({send:async()=>[{eventId,status:'rejected',reason:'consent_required',retryable:false}]},principal());
+ assert.equal(outbox.entries()[0].state,'blocked');
+ assert.throws(()=>outbox.retryBlocked(eventId,'wrong-project',principal()));
+ assert.equal(outbox.retryBlocked(eventId,'product-1',principal()),true);
+ assert.equal(outbox.entries()[0].event.eventId,eventId);
+ assert.equal((await outbox.drain(acceptingTransport(),principal())).delivered,1);
+ assert.equal(outbox.entries().length,0);
+});
+
+test('#341: a batch-level consent refusal is preserved and can be explicitly retried', async ()=>{
+ const outbox=new FeedbackOutbox();
+ outbox.record(input({eventId:'blocked-batch'}),principal());
+ const transport=journeezeMcpFeedbackTransport({call:async()=>({isError:true,stderr:'',value:{code:'consent_required',retryable:false}})});
+ assert.equal((await outbox.drain(transport,principal())).blocked,1);
+ assert.equal(outbox.entries()[0].lastError,'consent_required');
+ assert.equal(outbox.retryBlocked('blocked-batch','product-1',principal()),true);
+ assert.equal((await outbox.drain(acceptingTransport(),principal())).delivered,1);
+});

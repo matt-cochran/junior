@@ -613,3 +613,10 @@ test('draftFrontMatter --draft writes an empty checks list for each drafted rule
   const draft = draftFrontMatter(adr, { appliesTo: ['src/**'], rules: [{ id: 'D', text: 'Use one queue.' }] }, { draft: true });
   assert.deepEqual(parseAdr(draft.markdown).rules[0]!.checks, []);
 });
+
+test('#344: amendment keeps its declared ID and front matter status', () => {
+  const markdown = '---\nid: "ADR-073-A1"\nstatus: "accepted"\n---\n# Amendment\n\n- Status: Proposed\n\n## Decision\n\nUse the corrected API.';
+  const adr = parseForeignAdr(markdown, 'docs/adr/0073-amendment.md');
+  assert.equal(adr.id, 'ADR-073-A1');
+  assert.equal(adr.status, 'accepted');
+});
