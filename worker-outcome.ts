@@ -7,7 +7,7 @@ import { classifyScope, incidentalGlobsFromConfig, type ScopeResult } from './sc
 import { collectGitEvidence, evidenceDelta } from './evidence.ts';
 import { withinWorkspace } from './worker-contract.ts';
 import { matchesAppliesTo } from './adr.ts';
-import { reportEvidence } from './worker-workflows.ts';
+import { reportEvidence, reportCheckpoint } from './worker-workflows.ts';
 import type { ReportEvidence } from './worker-workflows.ts';
 import { assessPostflight, raceSignal, resolveOpenRouterKey, OUTPUT_LIMIT_ERROR } from './worker-gates.ts';
 import { captureBilling, BILLING_DEFAULT_TIMEOUT_MS, type BillingCapture } from './billing.ts';
@@ -33,6 +33,12 @@ function streamWorkerError(state:RunState):any {
  if (!workerError && streamResult?.timedOut) workerError='Tool execution exceeded the per-tool timeout; Pi process group was stopped.'+ (streamResult.timedOutTool ? ` ${timedOutToolLine(streamResult.timedOutTool)}.` : '');
  if (!workerError && streamResult?.streamError) workerError=`Worker output stream failed: ${streamResult.streamError}`;
  if (!workerError && streamResult?.persistError) workerError=`Could not persist worker logs/events: ${streamResult.persistError}`;
+ const budget = streamResult?.budget ?? streamResult?.outputBreakdown?.budget;
+ if (!workerError && (streamResult?.budgetExceeded || budget?.stopReason === 'budget_exceeded')) {
+  const field = budget?.exceededField;
+  workerError = `Worker budget exceeded${field ? ': ' + field : ''}; the worker was stopped; inspect the budget usage and partial artifacts.`;
+ }
+ if (!workerError && (streamResult?.scopeExceeded || budget?.stopReason === 'needs_manager_scope')) workerError='Worker read scope exceeded; the worker was stopped.';
  if (!workerError && streamResult?.outputTruncated) workerError='Worker output exceeded the accumulation cap; the worker was stopped.';
  if (!workerError && workerStatus !== 0) workerError=String(stderr).includes('No API key found for openrouter') ? 'OpenRouter authentication missing. Start pi and use /login to configure OpenRouter, then retry.' : 'Pi failed; inspect worker.log.';
  if (!workerError && receipt.outputLimited) workerError=OUTPUT_LIMIT_ERROR;
@@ -451,7 +457,17 @@ export async function finish(state:RunState):Promise<any> {
  const prepareBrief=await gatePrepareBrief(state, adrGateIssues);
 
  const reportPresent = reportPath ? existsSync(reportPath) : false;
- const analysis = reportWorkflow && reportPath ? { workflow:decision.selected, report:reportPath, reportPresent } : undefined;
+ let analysis:any = reportWorkflow && reportPath ? { workflow:decision.selected, report:reportPath, reportPresent } : undefined;
+ if (analysis && reportPath && !passing(status)) {
+  let content = '';
+  if (reportPresent) {
+   try { content = readFileSync(reportPath, 'utf8'); } catch {}
+  }
+  const checkpoint = reportCheckpoint(t, content, reportPath);
+  const checkpointPath = join(dir, 'report-checkpoint.json');
+  writeFileSync(checkpointPath, JSON.stringify(checkpoint, null, 2));
+  analysis = {...analysis, incomplete:true, checkpoint:checkpointPath, completedItems:checkpoint.completed, remainingItems:checkpoint.remaining};
+ }
  ({status, workerError}=applyContractDowngrades(state, {status, workerError, analysis, reportPresent, prepareBrief, evidence}));
 
  const gated=await runImplementationGate(state, status, evidence, adrGateIssues);
@@ -473,6 +489,7 @@ export async function finish(state:RunState):Promise<any> {
 
  const result=buildResult(state, {status, workerError, billing, evidence, after, unwired, scopeResult, implementationAdrGate,
   dataPolicyRecord:policy.record, adrGateIssues, dataPolicyIssues:policy.issues, prepareBrief, analysis});
+ if (state.reportBudgetPlan) result.reportBudgetPlan=state.reportBudgetPlan;
  state.workerError=workerError; state.status=status; state.billing=billing;
  writeFileSync(join(dir,'result.json'),JSON.stringify(result,null,2));
  return result;

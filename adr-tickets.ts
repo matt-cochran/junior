@@ -264,7 +264,7 @@ async function filterRelevant(
 export async function checkTicket(opts: CheckTicketOptions): Promise<TicketCheckResult> {
   const adrs = acceptedAdrs(opts);
   const hashes = adrHashes(adrs);
-  const gateKey = gateCacheKey(opts.root, opts.config);
+  const gateKey = gateCacheKey(opts.root, opts.config) + '|' + createHash('sha256').update(JSON.stringify([opts.ticket.title, opts.ticket.body, opts.ticket.acceptance, opts.ticket.labels, opts.deliverable, opts.redact])).digest('hex');
   const cachePath = cacheFilePath(opts.root, opts.cacheDir, opts.ticket.id);
   const cached = readCache(cachePath);
 

@@ -849,3 +849,15 @@ stop and report a blocker rather than widening the search or performing a broad
 filesystem search. This is an **instruction to the worker, not a sandbox
 guarantee**.
 
+
+### Report budgets and checkpoints
+
+For multi-item report workflows, Junior forecasts tool calls, response calls and token use before launching the worker. Forecasts identify heuristic or measured inputs and include a finalization reserve. An oversized report returns a cohort proposal with explicit acceptance item IDs, child contract files, individually enforced budgets and aggregate requested limits. A manager authorizes the proposed spend and can hand off independent child contracts through the existing admission policy. No automatic budget increase or model change occurs.
+
+A stopped report carries a partial checkpoint with evidence-bearing sections ready for independent review and a remaining-item list. The continuation checks the original contract and saved evidence hashes before restoring those sections. Use the usual resume contract with the prior result; changed contracts or altered saved evidence require a new assessment. To assemble completed independent cohorts, run:
+
+```sh
+junior report assemble path/to/report-cohorts.json path/to/child1/result.json path/to/child2/result.json
+```
+
+The command checks every expected item once, preserves the original acceptance order, and returns the combined Markdown for independent review.

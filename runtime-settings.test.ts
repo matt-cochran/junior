@@ -66,3 +66,13 @@ test('an invalid nested value is reported as execution field', () => {
   /Invalid execution\.checkTimeoutMs/,
  );
 });
+
+import { forecastReportBudget } from './runtime-settings.ts';
+test('#370: multi-item report subdivisions preserve the approved budget and all items', () => {
+ const plan = forecastReportBudget('recon', 14, {maxToolCalls:20,maxTotalTokens:400000});
+ assert.equal(plan.needsSubdivision,true);
+ assert.equal(plan.itemsPerCohort,9);
+ assert.equal(plan.cohorts.flat().length,14);
+ assert.equal(new Set(plan.cohorts.flat()).size,14);
+ assert.equal(plan.budget.maxToolCalls,20);
+});

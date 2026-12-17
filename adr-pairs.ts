@@ -32,3 +32,11 @@ export type RelevanceJudge = (pairs: readonly GatePair[]) => Promise<Map<string,
 
 /** For one subject, the keys of the candidate pairs the change touches; null when the call failed (keep all). */
 export type ReverseJudge = (subject: GateSubject, candidates: readonly GatePair[]) => Promise<Set<string> | null>;
+
+/** A conservative path-derived role hint for the judge. Mixed or unknown
+ * subjects get no hint so an explicitly scoped rule remains enforceable. */
+export function subjectFileRole(subject:GateSubject): 'build/test tooling'|undefined {
+ const files=subject.files ?? [];
+ return files.length>0 && files.every((path)=>/(?:^|\/)(?:scripts|tests?|__tests__|\.github)(?:\/|$)|(?:\.(?:test|spec|config)\.[^/]+)$/i.test(path))
+  ? 'build/test tooling' : undefined;
+}

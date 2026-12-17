@@ -553,7 +553,7 @@ async function runReadinessGate(state:RunState, c:PreflightCtx):Promise<void> {
  const jev=c.jev;
  jev!.attempted = true;
  try {
-  const preflight = await raceSignal(assessPreflight(c.t, c.classify, { workflowQuestion: c.explicitWorkflow === 'auto', modelProfiles:c.modelProfiles, timeoutMs: classifierBudget(state), context:c.codeContext, clock:runClock(state) }), c.signal);
+  const preflight = await raceSignal(assessPreflight(c.t, c.classify, { workflowQuestion: c.explicitWorkflow === 'auto', modelProfiles:c.modelProfiles, timeoutMs: classifierBudget(state), context:c.codeContext, clock:runClock(state), cacheRoot:state.sourceCwd }), c.signal);
   jev!.preflight = preflight;
   if (preflight.error) jev!.error = preflight.error;
  } catch (e) {
@@ -599,6 +599,7 @@ async function runClarification(state:RunState, c:PreflightCtx):Promise<any> {
   // A session that cannot open must not crash the run; record it and fall
   // through to the normal prepare/implement decision.
   emit(`clarify unavailable: ${msg(e)}`);
+  if (/manifest is locked|lock wait timed out/i.test(msg(e))) return blockedResult(state, 'Clarification session is busy; retry the unchanged handoff after the bounded manifest lock wait. '+msg(e), {jev});
  }
  return undefined;
 }

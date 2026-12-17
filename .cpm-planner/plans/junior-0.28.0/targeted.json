@@ -1,0 +1,636 @@
+{
+  "deliverables": [
+    {
+      "id": "acceptance-audit",
+      "owned_files": [
+        ".cpm-planner/plans/junior-0.28.0/acceptance-audit.md"
+      ],
+      "prerequisites": [],
+      "estimated_effort_hours": 4.0,
+      "metadata": {
+        "owner": "frontier",
+        "artifact": "Issue-by-issue baseline reproduction and acceptance matrix at current dev SHA",
+        "acceptance": "Refresh all open issues and merged PRs; map every criterion to existing tests, reproduce failures with deterministic fixtures and record commands/results. For any already resolved issue record matching evidence and skip its implementation. Refresh claims and estimates before leasing. Record external AX endpoint and authorized test-tenant availability. Start with baseline-review.md and its 195 passing focused tests.",
+        "issues": [
+          338,
+          339,
+          340,
+          341,
+          342,
+          343,
+          344,
+          349,
+          352,
+          362,
+          363,
+          364,
+          365,
+          366,
+          367,
+          368,
+          369,
+          370
+        ],
+        "verify": [
+          "Review all 18 original issues; compare code/tests and recent releases."
+        ]
+      },
+      "earning_rule": "fifty_fifty"
+    },
+    {
+      "id": "contract-review",
+      "owned_files": [
+        ".cpm-planner/plans/junior-0.28.0/contract-review.md"
+      ],
+      "prerequisites": [
+        {
+          "id": "acceptance-audit",
+          "consumes": ".cpm-planner/plans/junior-0.28.0/acceptance-audit.md: confirmed gaps and acceptance criteria",
+          "kind": "artifact"
+        }
+      ],
+      "estimated_effort_hours": 0.75,
+      "metadata": {
+        "owner": "frontier",
+        "artifact": "Reviewed ADR, report, preflight and AX module contracts and seam decisions",
+        "acceptance": "Review compatibility, ADR-0018 decision semantics, hard budget enforcement, resumable identities, consent and privacy, and exact file claims. Resolve standing/global versus subject scope with maintainer if contract conflict; identify authorized external AX validation.",
+        "issues": [],
+        "verify": [],
+        "kind": "review"
+      },
+      "earning_rule": "fifty_fifty"
+    },
+    {
+      "id": "contracts",
+      "owned_files": [
+        ".cpm-planner/plans/junior-0.28.0/contracts.md"
+      ],
+      "prerequisites": [
+        {
+          "id": "contract-review",
+          "consumes": ".cpm-planner/plans/junior-0.28.0/contract-review.md: approved boundaries and semantics",
+          "kind": "artifact"
+        }
+      ],
+      "estimated_effort_hours": 0.75,
+      "metadata": {
+        "owner": "frontier",
+        "artifact": "Frozen interfaces and test fixtures for finding identity, scoped decisions, report checkpoints, preflight and AX recovery",
+        "acceptance": "Define versioned input/result/error shapes, migration, durable state and isolated ownership; document deterministic contract fixtures and acceptance, including preserved independent clarity gate and data authority.",
+        "issues": [],
+        "verify": [],
+        "contract": true
+      },
+      "earning_rule": "fifty_fifty"
+    },
+    {
+      "id": "adr-judgment",
+      "owned_files": [
+        "adr-gate.ts",
+        "adr-gate.test.ts",
+        "adr-gate-prepare.ts",
+        "adr-gate-relevance.ts",
+        "adr-pairs.ts",
+        "adr-relevance.test.ts",
+        "adr-cache.ts",
+        "adr-units.ts",
+        "adr-units.test.ts",
+        "adr-change.ts",
+        "adr-change.test.ts",
+        "adr-gate-calibration.test.ts",
+        "adr-retrieval.ts",
+        "adr-retrieval.test.ts",
+        "adr-gate-report.ts",
+        "adr.ts",
+        "adr.test.ts",
+        "adr-foreign.ts",
+        "adr-foreign.test.ts",
+        "adr-tickets.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "contracts",
+          "consumes": ".cpm-planner/plans/junior-0.28.0/contracts.md: ADR scope, cache keys, status and finding evidence contract",
+          "kind": "interface"
+        }
+      ],
+      "estimated_effort_hours": 4.0,
+      "metadata": {
+        "owner": "agent",
+        "artifact": "Scope-aware reproducible ADR finding generation with changed-behavior spans and consistent skip reporting",
+        "acceptance": "Reproduce #342 #344 #349 #367 #368; distinguish tool scripts from shipped runtime, honor explicit path scopes while addressing cited rules, preserve accepted base/amendment status, cache unchanged judgments and stable evidence spans; report uncertainty truthfully. No weakening independent gates.",
+        "issues": [
+          342,
+          344,
+          349,
+          367,
+          368
+        ],
+        "verify": [
+          "node --env-file=test.env --test adr-gate.test.ts adr.test.ts adr-retrieval.test.ts adr-change.test.ts adr-gate-calibration.test.ts"
+        ]
+      },
+      "earning_rule": "fifty_fifty"
+    },
+    {
+      "id": "adr-decisions",
+      "owned_files": [
+        "adr-ledger.ts",
+        "adr-ledger.test.ts",
+        "adr-gate-decisions.ts",
+        "adr-cli-decide.ts",
+        "adr-cli-common.ts",
+        "adr-cli-check.ts",
+        "adr-cli.test.ts",
+        "docs/adr-support.md"
+      ],
+      "prerequisites": [
+        {
+          "id": "adr-judgment",
+          "consumes": "adr-gate.ts: stable finding evidenceHash and target",
+          "kind": "artifact"
+        }
+      ],
+      "estimated_effort_hours": 3.0,
+      "metadata": {
+        "owner": "agent",
+        "artifact": "Durable scoped decision history and explicit re-confirmation of changed evidence",
+        "acceptance": "Cover #343 #364 #365 #366. Historical result IDs remain decidable, scope cannot silently clear unrelated work, unchanged relevant evidence carries, relevant changes request reconfirmation, supersession and legacy ledger handled. Verify existing explicitly authorized global rules remain semantically defined.",
+        "issues": [
+          343,
+          364,
+          365,
+          366
+        ],
+        "verify": [
+          "node --env-file=test.env --test adr-ledger.test.ts adr-cli.test.ts adr-gate.test.ts"
+        ]
+      },
+      "earning_rule": "fifty_fifty"
+    },
+    {
+      "id": "clarification",
+      "owned_files": [
+        "clarify.ts",
+        "clarify.test.ts",
+        "tools/elicitation-journal.ts",
+        "handoff-runtime.test.ts",
+        "worker-continuation.test.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "contracts",
+          "consumes": ".cpm-planner/plans/junior-0.28.0/contracts.md: clarification session identity, journal and recovery contract",
+          "kind": "interface"
+        }
+      ],
+      "estimated_effort_hours": 2.0,
+      "metadata": {
+        "owner": "agent",
+        "artifact": "Verified or repaired durable clarification continuation",
+        "acceptance": "Audit PR #345 and every #339/#340 criterion, run stateful native journal and cross-process concurrent/conflicting replay and interrupted write tests; fix only reproduced gaps; #363 gives precise changed-contract or absent-session diagnostic. Preserve independent clarity enforcement.",
+        "issues": [
+          339,
+          340,
+          363
+        ],
+        "verify": [
+          "node --env-file=test.env --test clarify.test.ts handoff-runtime.test.ts worker-continuation.test.ts"
+        ]
+      },
+      "earning_rule": "fifty_fifty"
+    },
+    {
+      "id": "preflight",
+      "owned_files": [
+        "worker-gates.ts",
+        "worker-gates.test.ts",
+        "worker-preflight.ts",
+        "worker-preflight-phases.ts",
+        "jev-transport.ts",
+        "jev-transport.test.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "clarification",
+          "consumes": "clarify.ts: durable session and settled continuation result",
+          "kind": "artifact"
+        }
+      ],
+      "estimated_effort_hours": 3.0,
+      "metadata": {
+        "owner": "agent",
+        "artifact": "Bounded stable Jev preflight with actionable clarity evidence",
+        "acceptance": "Reproduce #338 and #362; split or bound large lane inputs within provider budget; repeat unchanged contract checks; identify specific unsettled criteria, consume settled clarification evidence, retry bounded lock conflicts; fail closed on genuinely unclear contracts.",
+        "issues": [
+          338,
+          362
+        ],
+        "verify": [
+          "node --env-file=test.env --test worker-gates.test.ts jev-transport.test.ts worker-continuation.test.ts"
+        ]
+      },
+      "earning_rule": "fifty_fifty"
+    },
+    {
+      "id": "report-checkpoint",
+      "owned_files": [
+        "worker-contract.ts",
+        "worker-contract.test.ts",
+        "worker-outcome.ts",
+        "worker-receipt.ts",
+        "worker-launch.ts",
+        "worker-launch.test.ts",
+        "runtime-stream.ts",
+        "runtime-events.ts",
+        "runtime.test.ts",
+        "worker-runtime.test.ts",
+        "worker-workflows.ts",
+        "worker-workflows.test.ts",
+        "worker-prompt.ts",
+        "handoff.ts",
+        "runtime-process.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "contracts",
+          "consumes": ".cpm-planner/plans/junior-0.28.0/contracts.md: report item checkpoint, receipt and limit attribution schema",
+          "kind": "interface"
+        }
+      ],
+      "estimated_effort_hours": 4.0,
+      "metadata": {
+        "owner": "agent",
+        "artifact": "Durable per-item report checkpoint, precise budget stop and resumable receipt",
+        "acceptance": "Demonstrate partial report on tool/token exhaustion and interruption; preserve completed item evidence; typed remaining ledger and observed threshold/usage; no false complete; resume without repeating completed items; reserve serialization budget while preserving ceilings.",
+        "issues": [
+          369
+        ],
+        "verify": [
+          "node --env-file=test.env --test runtime.test.ts worker-launch.test.ts worker-runtime.test.ts worker-workflows.test.ts"
+        ]
+      },
+      "earning_rule": "fifty_fifty"
+    },
+    {
+      "id": "report-cohorts",
+      "owned_files": [
+        "runtime-settings.ts",
+        "runtime-settings.test.ts",
+        "worker-resume.ts",
+        "worker-resume.test.ts",
+        "docs/runtime.md",
+        "worker.ts",
+        "junior.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "report-checkpoint",
+          "consumes": "worker-receipt.ts: persisted item ledger and typed remaining-work receipt",
+          "kind": "artifact"
+        }
+      ],
+      "estimated_effort_hours": 5.0,
+      "metadata": {
+        "owner": "agent",
+        "artifact": "Budget forecast, partition and resume assembly with bounded cohort evidence",
+        "acceptance": "Use historical receipts where available; forecast reads, turns, cached/uncached tokens, cost and reserve; propose concrete cohorts before launch; use existing admission and budget approvals; combine complete item set without duplicates; compare bounded fixtures to fixed ceilings. Integrate through report checkpoint API; adjust exact claims in audit if necessary. Wire budget forecasting and cohort continuation through the normal worker entry point.",
+        "issues": [
+          370
+        ],
+        "verify": [
+          "node --env-file=test.env --test runtime-settings.test.ts worker-resume.test.ts"
+        ],
+        "scope_folded": false
+      },
+      "earning_rule": "fifty_fifty"
+    },
+    {
+      "id": "plan-validation",
+      "owned_files": [
+        "plan-junior.ts",
+        "plan-junior.test.ts",
+        ".cpm-planner/plans/junior-0.28.0/plan-352-evidence.md"
+      ],
+      "prerequisites": [
+        {
+          "id": "acceptance-audit",
+          "consumes": ".cpm-planner/plans/junior-0.28.0/acceptance-audit.md: #352 gap matrix",
+          "kind": "artifact"
+        }
+      ],
+      "estimated_effort_hours": 0.75,
+      "metadata": {
+        "owner": "agent",
+        "artifact": "Acceptance record for existing #361 fix and any residual missing lane checks",
+        "acceptance": "Verify rooted nonempty owned files, copied or false edge warnings, vet heuristics and --lines across active variants. Record PR #361 and focused evidence; change code only for unsatisfied criteria.",
+        "issues": [
+          352
+        ],
+        "verify": [
+          "node --env-file=test.env --test plan-junior.test.ts"
+        ]
+      }
+    },
+    {
+      "id": "ax-catalog",
+      "owned_files": [
+        "docs/ax/release-acceptance.md",
+        "ax/operations.ts",
+        "ax/help.ts",
+        "ax/help-host-config.ts",
+        "ax/recovery.test.ts",
+        "ax/playbooks.ts",
+        "ax/playbook-runner.ts",
+        "ax/playbook-runner.test.ts"
+      ],
+      "prerequisites": [
+        {
+          "id": "contracts",
+          "consumes": ".cpm-planner/plans/junior-0.28.0/contracts.md: AX operation and approved catalog semantics",
+          "kind": "interface"
+        }
+      ],
+      "estimated_effort_hours": 3.0,
+      "metadata": {
+        "owner": "agent",
+        "artifact": "Approved AX catalog, contextual help, typed operations and verified journey coverage",
+        "acceptance": "Audit all #341 workstreams against PR #345, Jevitate #898 and existing approved catalog. Complete missing CLI/MCP/API journey mapping, contextual help, playbook alternatives and independent verification; benchmark guided versus unguided and preserve authority. Reuse shared methodology; record unsupported surfaces.",
+        "issues": [
+          341
+        ],
+        "verify": [
+          "node --env-file=test.env --test ax/recovery.test.ts ax/playbook-runner.test.ts"
+        ]
+      },
+      "earning_rule": "fifty_fifty"
+    },
+    {
+      "id": "ax-feedback",
+      "owned_files": [
+        "ax/feedback.ts",
+        "ax/feedback-cli.ts",
+        "ax/feedback.test.ts",
+        "ax/journeeze-feedback.ts",
+        "ax/journeeze-playbook-host.ts",
+        "docs/ax/journeeze-acceptance.md"
+      ],
+      "prerequisites": [
+        {
+          "id": "clarification",
+          "consumes": "clarify.ts: stable replay and conflict recovery",
+          "kind": "artifact"
+        },
+        {
+          "id": "ax-catalog",
+          "consumes": "docs/ax/release-acceptance.md: catalog outcome and step anchors",
+          "kind": "artifact"
+        }
+      ],
+      "estimated_effort_hours": 3.0,
+      "metadata": {
+        "owner": "agent",
+        "artifact": "Correlated authorized feedback integration and AX acceptance evidence",
+        "acceptance": "Prove deduplicated scoped help/resistance/ticket/outcome delivery, offline/rejected retry and approved help retrieval with authorized test tenant; validate live endpoint contract and recovery case #339; quantify time, cost, calls and owner interruptions. If tenant unavailable, retain #341 open and block all-issues release until evidence exists.",
+        "issues": [
+          341
+        ],
+        "verify": [
+          "node --env-file=test.env --test ax/feedback.test.ts ax/recovery.test.ts"
+        ]
+      },
+      "earning_rule": "fifty_fifty"
+    },
+    {
+      "id": "candidate",
+      "owned_files": [
+        "package.json",
+        "package-lock.json",
+        "CHANGELOG.md",
+        ".cpm-planner/plans/junior-0.28.0/release-evidence.md"
+      ],
+      "prerequisites": [
+        {
+          "id": "adr-decisions",
+          "consumes": "adr-cli-decide.ts: historical decision lookup and scoped resolution",
+          "kind": "artifact"
+        },
+        {
+          "id": "preflight",
+          "consumes": "worker-gates.ts: bounded preflight and clarity outcome",
+          "kind": "artifact"
+        },
+        {
+          "id": "report-cohorts",
+          "consumes": "runtime-settings.ts: forecast and cohort budget policy; worker-resume.ts: resume assembly",
+          "kind": "artifact"
+        },
+        {
+          "id": "plan-validation",
+          "consumes": ".cpm-planner/plans/junior-0.28.0/plan-352-evidence.md: verified plan acceptance",
+          "kind": "artifact"
+        },
+        {
+          "id": "ax-feedback",
+          "consumes": "docs/ax/journeeze-acceptance.md: integrated AX evidence",
+          "kind": "artifact"
+        }
+      ],
+      "estimated_effort_hours": 1.0,
+      "metadata": {
+        "owner": "agent",
+        "artifact": "Integrated 0.28.0 release candidate and per-issue evidence manifest",
+        "acceptance": "Combine independent lane artifacts; record source SHA, lockfile, toolchain and tests; confirm every original issue has independent acceptance evidence, no unresolved gaps, and refreshed open set reconciled. Bump minor version for new report/AX capabilities; validate package metadata and diff; no full suite here.",
+        "issues": [
+          338,
+          339,
+          340,
+          341,
+          342,
+          343,
+          344,
+          349,
+          352,
+          362,
+          363,
+          364,
+          365,
+          366,
+          367,
+          368,
+          369,
+          370
+        ],
+        "verify": [
+          "git diff --check",
+          "node --test package.test.ts"
+        ],
+        "heavy": false
+      },
+      "earning_rule": "fifty_fifty"
+    },
+    {
+      "id": "dev-pr-ci",
+      "owned_files": [],
+      "prerequisites": [
+        {
+          "id": "candidate",
+          "consumes": ".cpm-planner/plans/junior-0.28.0/release-evidence.md: candidate identity",
+          "kind": "artifact"
+        }
+      ],
+      "duration_hours": 0.25,
+      "metadata": {
+        "owner": "ci",
+        "kind": "gate",
+        "artifact": "Green release PR checks on integrated candidate",
+        "evidence_scope": "gate",
+        "candidate": "candidate",
+        "acceptance": "Open one PR to dev; full Node 24/26 suite, six OS/arch installed smoke, required checks including Claude smoke; repair and repeat within gate."
+      },
+      "milestone": true
+    },
+    {
+      "id": "dev-merge",
+      "owned_files": [],
+      "prerequisites": [
+        {
+          "id": "dev-pr-ci",
+          "consumes": "green required checks and tested PR SHA",
+          "kind": "artifact"
+        }
+      ],
+      "duration_hours": 0.1,
+      "metadata": {
+        "owner": "ci",
+        "kind": "gate",
+        "artifact": "Integrated candidate merged to dev",
+        "evidence_scope": "merge",
+        "acceptance": "Confirm merge result matches tested tree and required dev push checks."
+      },
+      "milestone": true
+    },
+    {
+      "id": "staging-pr-ci",
+      "owned_files": [],
+      "prerequisites": [
+        {
+          "id": "dev-merge",
+          "consumes": "dev merge SHA and candidate tree",
+          "kind": "artifact"
+        }
+      ],
+      "duration_hours": 0.25,
+      "metadata": {
+        "owner": "ci",
+        "kind": "gate",
+        "artifact": "Green staging promotion checks",
+        "evidence_scope": "gate",
+        "candidate": "dev-merge",
+        "acceptance": "Open promotion PR dev to staging, verify exact tree and required checks; reuse retained evidence where workflow permits."
+      },
+      "milestone": true
+    },
+    {
+      "id": "staging-merge",
+      "owned_files": [],
+      "prerequisites": [
+        {
+          "id": "staging-pr-ci",
+          "consumes": "green staging PR identity",
+          "kind": "artifact"
+        }
+      ],
+      "duration_hours": 0.1,
+      "metadata": {
+        "owner": "ci",
+        "kind": "gate",
+        "artifact": "Staging promotion and retained build receipt",
+        "evidence_scope": "merge",
+        "acceptance": "Merge staging promotion; wait for successful staging push retained evidence."
+      },
+      "milestone": true
+    },
+    {
+      "id": "main-pr-ci",
+      "owned_files": [],
+      "prerequisites": [
+        {
+          "id": "staging-merge",
+          "consumes": "staging tree and retained build receipt",
+          "kind": "artifact"
+        }
+      ],
+      "duration_hours": 0.15,
+      "metadata": {
+        "owner": "ci",
+        "kind": "gate",
+        "artifact": "Verified production promotion checks",
+        "evidence_scope": "gate",
+        "candidate": "staging-merge",
+        "acceptance": "Open staging to main PR; verify retained build identity and required checks."
+      },
+      "milestone": true
+    },
+    {
+      "id": "main-merge",
+      "owned_files": [],
+      "prerequisites": [
+        {
+          "id": "main-pr-ci",
+          "consumes": "approved green production promotion SHA",
+          "kind": "artifact"
+        }
+      ],
+      "duration_hours": 0.1,
+      "metadata": {
+        "owner": "ci",
+        "kind": "gate",
+        "artifact": "Production main release commit",
+        "evidence_scope": "merge",
+        "acceptance": "Merge and verify main head/tree and required push checks."
+      },
+      "milestone": true
+    },
+    {
+      "id": "npm-publish",
+      "owned_files": [],
+      "prerequisites": [
+        {
+          "id": "main-merge",
+          "consumes": "main release commit SHA",
+          "kind": "artifact"
+        }
+      ],
+      "duration_hours": 0.25,
+      "metadata": {
+        "owner": "ci",
+        "kind": "gate",
+        "artifact": "Published npm 0.28.0 and verified installed CLI",
+        "evidence_scope": "publish",
+        "acceptance": "Tag exact main commit v0.28.0; wait for trusted publish workflow and packaged tests; verify registry version and installed CLI; create matching release notes if applicable."
+      },
+      "milestone": true
+    },
+    {
+      "id": "issue-closure",
+      "owned_files": [],
+      "prerequisites": [
+        {
+          "id": "npm-publish",
+          "consumes": "published version and release evidence manifest",
+          "kind": "artifact"
+        }
+      ],
+      "duration_hours": 0.25,
+      "metadata": {
+        "owner": "agent",
+        "kind": "gate",
+        "artifact": "GitHub issue closure receipts for all 18 issues",
+        "evidence_scope": "activation",
+        "acceptance": "Post per-issue evidence and release link, close only verified issues, re-query open issues and reconcile additions. Ensure original 18 closed; report any new scope separately."
+      },
+      "milestone": true
+    }
+  ]
+}

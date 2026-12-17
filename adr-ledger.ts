@@ -354,6 +354,14 @@ function matchesScope(entry: AdrDecision, key: AdrDecisionKey): boolean {
   return false;
 }
 
+/** Subject-bound standing decisions extend their lifetime, not their scope.
+ * A deliberately unscoped standing decision retains its rule-wide behavior. */
+function standingScopeMatches(entry: AdrDecision, key: AdrDecisionKey): boolean {
+  if (entry.stage !== key.stage) return false;
+  if (entry.deliverable !== undefined || entry.subject !== undefined) return matchesScope(entry, key);
+  return true;
+}
+
 function hasLapsed(entry: AdrDecision, ctx: AdrDecisionContext): boolean {
   if (!entry.standing) return false;
   if (entry.expires === UNTIL_ADR_CHANGE) return entry.adrHash !== ctx.adrHash;
@@ -367,7 +375,7 @@ function hasLapsed(entry: AdrDecision, ctx: AdrDecisionContext): boolean {
  * ADR 0018 R6/R7: the latest non-superseded entry for the key that still
  * applies. A non-standing entry must match the key's stage, its verdict
  * coverage and its scope (deliverable, else subject). Standing entries apply
- * across deliverables and stages until their expiry or ADR hash lapses them.
+ * within their declared scope until their expiry or ADR hash lapses them.
  * Revoke entries are invalidations and are never returned.
  */
 export function activeDecision(
@@ -380,7 +388,7 @@ export function activeDecision(
     if (!entry || isRevoke(entry) || !matchesKey(entry, key) || !matchesVerdict(entry, key)) continue;
     if (isSuperseded(entries, index)) continue;
     if (entry.standing) {
-      if (!hasLapsed(entry, ctx)) return entry;
+      if (standingScopeMatches(entry, key) && !hasLapsed(entry, ctx)) return entry;
     } else if (
       entry.stage === key.stage && matchesScope(entry, key) &&
       (entry.evidenceHash === undefined || (entry.evidenceHash === key.evidenceHash && entry.adrHash === ctx.adrHash))
@@ -405,7 +413,7 @@ export function lapsedStanding(
     if (!entry || isRevoke(entry) || !entry.standing || !matchesKey(entry, key)) continue;
     if (!matchesVerdict(entry, key)) continue;
     if (isSuperseded(entries, index)) continue;
-    if (hasLapsed(entry, ctx)) return entry;
+    if (standingScopeMatches(entry, key) && hasLapsed(entry, ctx)) return entry;
   }
   return null;
 }
@@ -422,9 +430,21 @@ export function carriedForward(
     const entry = entries[index];
     if (!entry || isRevoke(entry) || entry.stage !== 'ticket') continue;
     if (entry.adrId !== key.adrId || !matchesRule(entry, key.ruleId)) continue;
-    if (entry.deliverable !== key.deliverable) continue;
+    if (entry.deliverable === undefined || entry.deliverable !== key.deliverable) continue;
     if (isSuperseded(entries, index)) continue;
     return entry;
+  }
+  return null;
+}
+
+/** A changed evidence span requires a new human decision, but surface the
+ * previously applicable entry for the same stage, subject and target. */
+export function previousEvidenceDecision(entries: readonly AdrDecision[], key: AdrDecisionKey, ctx: AdrDecisionContext): AdrDecision | null {
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index];
+    if (!entry || isRevoke(entry) || entry.standing || !matchesKey(entry, key) || !matchesVerdict(entry, key)) continue;
+    if (entry.stage !== key.stage || !matchesScope(entry, key) || isSuperseded(entries, index)) continue;
+    if (entry.evidenceHash !== undefined && (entry.evidenceHash !== key.evidenceHash || entry.adrHash !== ctx.adrHash)) return entry;
   }
   return null;
 }

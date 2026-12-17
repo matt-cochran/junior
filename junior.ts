@@ -29,7 +29,7 @@ function usage(): string {
   'Usage: junior <command> [args]',
   '  handoff <task.json> [--mock] [--full]   run a task and print the compact handoff (default isolation=worktree; qa defaults to none)',
   '  qa      <task.json> [--mock] [--full]   run the report-only QA review workflow in place (fresh reviewer session)',
-  '  run     <task.json> [--mock]            run a task with the compact-default isolation',
+  '  run     <task.json> [--mock]            run a task; report assemble <proposal.json> <result.json>...   combine report cohorts',
   '  apply   <id|result.json> [--dry-run] [--force] [--no-link] | validate <task.json> | status [<result.json>] [--full] | land <result.json|id>... --into <dir> [--compile <command...>] [--dry-run]   apply a reviewed handoff, validate, print a receipt or the review queue, or land reviewed lanes into an integration checkout',
   '  model status|list|upgrade ...; tools init|call|inspect ...; mcp register ...; matrix export --source code|tests|jevitate|cpm|fmeca; report-issue <tool> --title <t> [--file]; plan check <plan.json> [--jev] | contracts <plan.json> --out <dir>; routes [--json] [<query>] (which command for a job)',
   '  config routing [--priority provider-control|one-key] [--jev-provider typesafe|openrouter|auto] [--dry-run] [--json]   show call destinations, tradeoffs and project Jev settings',
@@ -111,8 +111,8 @@ const COMMANDS: Record<string, CommandSpec> = {
   help: 'Usage: junior prune [--older-than 24h] [--keep-last N] [--dry-run]' },
  model: { flags: ['--online', '--offline', '--dry-run', '--yes'], valueFlags: ['--vendor', '--profile', '--to', '--scope'], min: 1, max: 2,
   help: 'Usage: junior model status [--online] | list [--online] [--vendor v] | upgrade [--profile p] [--to id] [--online] [--dry-run] [--yes] | approve|revoke <key> [--scope project|repo]' },
- plan: { flags: ['--jev'], valueFlags: ['--out', '--max-hours'], min: 1, max: 2,
-  help: 'Usage: junior plan check <plan.json> [--max-hours N] [--jev] | contracts <plan.json> --out <dir>' },
+ plan: { flags: ['--jev', '--lines'], valueFlags: ['--out', '--max-hours'], min: 1, max: 2,
+  help: 'Usage: junior plan check <plan.json> [--max-hours N] [--jev] | check --lines [--max-hours N] | contracts <plan.json> --out <dir>' },
  init: {
   flags: ['--install', '--no-install', '--no-companions', '--user', '--project', '--upgrade', '--update', '--with-triz', '--force', '--no-skill', '--no-matrix'],
   valueFlags: ['--target', '--skill-root', '--scope'],
@@ -279,6 +279,29 @@ async function modelCommand({ rest }: CommandContext): Promise<void> {
 
 async function planCommand({ rest }: CommandContext): Promise<void> {
  const planCli = await import('./plan-junior.ts');
+ if (rest.includes('--lines')) {
+  if (rest[0] !== 'check' || rest.includes('--jev')) throw Error('--lines is only valid for junior plan check without --jev');
+  const args = rest.slice(1).filter((arg) => arg !== '--lines');
+  let maxHours = 4;
+  if (args.length > 0) {
+   const hours = args[0] === '--max-hours' && args.length === 2 ? args[1] : args.length === 1 && args[0].startsWith('--max-hours=') ? args[0].slice('--max-hours='.length) : undefined;
+   maxHours = Number(hours);
+   if (!Number.isFinite(maxHours) || maxHours <= 0) throw Error('Usage: junior plan check --lines [--max-hours N]');
+  }
+  const { projectRoot, resolveHop } = await import('./hop-context.ts');
+  const cwd = projectRoot(process.cwd());
+  const hop = resolveHop(cwd);
+  if (hop.status === 'ambiguous') throw Error(hop.message);
+  const { callHop } = await import('./tools/tools.ts');
+  const result = await planCli.checkActivePlanLines(cwd, maxHours, async (tool, arguments_) => {
+   const reply = await callHop(hop.path, 'cpm', { tool, arguments: arguments_ });
+   if (!reply.ok) throw Error(reply.error?.message ?? `CPM ${tool} failed`);
+   return reply.result;
+  });
+  console.log(JSON.stringify(result, null, 2));
+  process.exitCode = result.ok ? 0 : 1;
+  return;
+ }
  const withJev = rest.includes('--jev');
  if (withJev) {
   const args = rest.filter((arg) => arg !== '--jev');
@@ -768,6 +791,12 @@ async function main(argv: string[]): Promise<void> {
  const rest = argv.slice(1);
  if (!command || command === '--help' || command === '-h' || command === 'help') { console.log(usage()); return; }
  if (command === '--version' || command === '-v' || command === 'version') { console.log(readPackageVersion(import.meta.url)); return; }
+ if (command === 'report') {
+  if (rest[0] !== 'assemble' || rest.length < 3) throw Error('Usage: junior report assemble <proposal.json> <result.json>...');
+  const {assembleReportCohorts}=await import('./worker-resume.ts');
+  console.log(assembleReportCohorts(rest[1]!,rest.slice(2)));
+  return;
+ }
  if (command === 'operations') {
   const { runOperationsCommand } = await import('./ax/operations.ts');
   process.exitCode = await runOperationsCommand(rest);

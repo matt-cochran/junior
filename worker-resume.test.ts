@@ -161,3 +161,47 @@ test('evaluate resume fallback starts Pi without a --session argument', async ()
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test('#369: checkpoint resumes unchanged evidence and refuses modified report', async (t)=>{
+ const root=mkdtempSync(join(tmpdir(),'junior-report-resume-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const {reportCheckpoint,analysisReportPath}=await import('./worker-workflows.ts');
+ const {resumeReportCheckpoint}=await import('./worker-resume.ts');
+ const contract={id:'report',deliverable:'Research',acceptance:['one','two']};
+ const artifactDir=join(root,'artifact');mkdirSync(artifactDir);
+ const path=analysisReportPath(artifactDir);
+ const source='# Report\n## [AC1] first\nEvidence src/a.ts:1\n';
+ writeFileSync(path,source);
+ writeFileSync(join(artifactDir,'report-checkpoint.json'),JSON.stringify(reportCheckpoint(contract,source,path)));
+ const prior={artifactDir,analysis:{incomplete:true}};
+ const resumed=resumeReportCheckpoint(contract,prior);
+ assert.deepEqual(resumed?.checkpoint.remaining.map((item:any)=>item.id),['AC2']);
+ assert.throws(()=>resumeReportCheckpoint({...contract,acceptance:['changed','two']},prior),/no longer matches/);
+ writeFileSync(path,source.replace('src/a.ts:1','src/a.ts:2'));
+ assert.throws(()=>resumeReportCheckpoint(contract,prior),/no longer matches/);
+});
+
+test('#370: cohort proposal creates bounded contracts and assembles every evidence item once',async(t)=>{
+ const root=mkdtempSync(join(tmpdir(),'junior-report-cohorts-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const {writeReportCohortProposal,assembleReportCohorts}=await import('./worker-resume.ts');
+ const {reportItems,analysisReportPath}=await import('./worker-workflows.ts');
+ const {forecastReportBudget}=await import('./runtime-settings.ts');
+ const contract=task(root,{workflow:'recon',acceptance:['one','two','three'],budget:{maxToolCalls:3}});
+ const plan=forecastReportBudget('recon',3,contract.budget);
+ const proposal=writeReportCohortProposal(contract,reportItems(contract),plan,root);
+ assert.equal(proposal.children.length,3);
+ assert.equal(proposal.requiresManagerAuthorization,true);
+ const results=proposal.children.map((child:any)=>{
+  const childContract=JSON.parse(readFileSync(child.path,'utf8'));
+  assert.equal(childContract.budget.maxToolCalls,3);
+  const artifactDir=join(root,child.id);mkdirSync(artifactDir);
+  writeFileSync(analysisReportPath(artifactDir),`## [${child.items[0]}] Evidence\nEvidence src/a.ts:1\n`);
+  const path=join(artifactDir,'result.json');writeFileSync(path,JSON.stringify({id:child.id,status:'ready_for_review',analysis:{reportPresent:true},artifactDir}));
+  return path;
+ });
+ const report=assembleReportCohorts(proposal.path,results.reverse());
+ assert.deepEqual([...report.matchAll(/^## \[(AC\d+)\]/gm)].map((m)=>m[1]),['AC1','AC2','AC3']);
+ assert.throws(()=>assembleReportCohorts(proposal.path,results.slice(1)),/incomplete/);
+ assert.throws(()=>assembleReportCohorts(proposal.path,[...results,results[0]]),/duplicated/);
+});
