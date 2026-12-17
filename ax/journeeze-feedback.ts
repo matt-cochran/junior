@@ -108,6 +108,11 @@ export function journeezeMcpFeedbackTransport(
       name: 'submit_resistance_observations',
       arguments: { project_id: projectId, source_kind: source, events },
     }]);
+    if (isError && value && typeof value === 'object' && 'code' in value && typeof value.code === 'string'
+        && /^[a-z][a-z0-9_]{0,63}$/.test(value.code) && 'retryable' in value && typeof value.retryable === 'boolean') {
+      return events.map((event) => ({eventId:event.event_id,status:'rejected' as const,
+        reason:value.code as string,retryable:value.retryable as boolean}));
+    }
     if (isError || typeof value !== 'object' || value === null || !('acknowledgments' in value) ||
         !Array.isArray(value.acknowledgments)) {
       return [];
