@@ -248,7 +248,8 @@
         "worker-workflows.ts",
         "worker-workflows.test.ts",
         "worker-prompt.ts",
-        "handoff.ts"
+        "handoff.ts",
+        "runtime-process.ts"
       ],
       "prerequisites": [
         {

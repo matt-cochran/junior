@@ -716,6 +716,7 @@ test('Task Jev provider overrides the project pin without changing the executor 
 
 test('#362 and #338: oversized ancillary context is reduced and identical preflight answers are reused', async (t) => {
  const root=mkdtempSync(join(tmpdir(),'junior-preflight-budget-'));
+ assert.equal(spawnSync('git',['init','-q'],{cwd:root}).status,0);
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const {budgetedClassifier}=await import('./worker-gates.ts');
  const {GATEWAYS}=await import('./gateway.ts');

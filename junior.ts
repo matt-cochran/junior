@@ -28,9 +28,8 @@ function usage(): string {
  return [
   'Usage: junior <command> [args]',
   '  handoff <task.json> [--mock] [--full]   run a task and print the compact handoff (default isolation=worktree; qa defaults to none)',
-  '  report assemble <proposal.json> <result.json>...   combine complete report cohorts for independent review',
   '  qa      <task.json> [--mock] [--full]   run the report-only QA review workflow in place (fresh reviewer session)',
-  '  run     <task.json> [--mock]            run a task with the compact-default isolation',
+  '  run     <task.json> [--mock]            run a task; report assemble <proposal.json> <result.json>...   combine report cohorts',
   '  apply   <id|result.json> [--dry-run] [--force] [--no-link] | validate <task.json> | status [<result.json>] [--full] | land <result.json|id>... --into <dir> [--compile <command...>] [--dry-run]   apply a reviewed handoff, validate, print a receipt or the review queue, or land reviewed lanes into an integration checkout',
   '  model status|list|upgrade ...; tools init|call|inspect ...; mcp register ...; matrix export --source code|tests|jevitate|cpm|fmeca; report-issue <tool> --title <t> [--file]; plan check <plan.json> [--jev] | contracts <plan.json> --out <dir>; routes [--json] [<query>] (which command for a job)',
   '  config routing [--priority provider-control|one-key] [--jev-provider typesafe|openrouter|auto] [--dry-run] [--json]   show call destinations, tradeoffs and project Jev settings',

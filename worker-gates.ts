@@ -11,6 +11,7 @@ import { resolveApiKeyFromEnvironment, readOpenRouterAuthFile, openRouterAuthPat
 import { GATEWAYS, resolveJevGateway, validateJevProvider, type JevProvider, type GatewayDeps, type ResolvedJevGateway, type ProviderErrorKind, type JevProviderCapabilities } from './gateway.ts';
 import { BudgetViolation, applyCapabilityOverrides, budgetRequest, createJevTransport, measureRequest, validateCapabilityOverrides, type JevTransport } from './jev-transport.ts';
 import { readDataPolicy } from './data-policy.ts';
+import { repoStoreDirFor } from './repo-scope.ts';
 import type { ClarifyDeps } from './clarify.ts';
 import type { PiCapabilities } from './pi-isolation.ts';
 import { systemClock, type Clock, type ClockTimer } from './clock.ts';
@@ -266,7 +267,7 @@ function preflightQuestions(t:any, opts:PreflightOpts):{ questions:Record<string
   },
   contract_clear: {
    type:'bool',
-   instructions:'Is the contract (deliverable, acceptance criteria, constraints, checks) clear and unambiguous enough to implement without guessing?',
+   instructions:'Is the contract (deliverable, acceptance criteria, constraints, checks) clear and unambiguous enough to implement without guessing? Treat prior clarification answers recorded in constraints as evidence; only flag a remaining ambiguity that those answers and the independent checks do not settle.',
    criteria:{ true:'Clear and implementable', false:'Ambiguous or underspecified' },
   },
   blocking_assumptions: {
@@ -303,7 +304,7 @@ function preflightQuestions(t:any, opts:PreflightOpts):{ questions:Record<string
  };
  questions.assumption_part = {
   type:'choice',
-  instructions:'Which contract element does the unresolved blocking assumption concern? Name the single acceptance criterion, constraint or deliverable whose text the assumption depends on, or none when no element is named. Judge only from the contract text and code context.',
+  instructions:'Which contract element does the unresolved blocking assumption concern, or if the contract is unclear, which specific element remains ambiguous? Name a single acceptance criterion, constraint or deliverable, or none when no element is named. Judge only from the contract text and code context.',
   criteria:assumptionPartCriteria(t),
  };
  // One binary trait question per playbook trait, in the same call. When the
@@ -414,8 +415,9 @@ export async function assessPreflight(t:any, classify:GateClassifier, opts:Prefl
   state.context = [];
   state.handoff = null;
  }
- const cachePath = opts.cacheRoot && classify.transport?.model
-  ? join(opts.cacheRoot,'.delivery','preflight-cache',createHash('sha256').update(JSON.stringify([classify.transport.provider,classify.transport.model,classify.transport.budget,state,questions])).digest('hex')+'.json')
+ const trustedRoot = opts.cacheRoot ? repoStoreDirFor(opts.cacheRoot) : null;
+ const cachePath = trustedRoot && classify.transport?.model
+  ? join(trustedRoot,'preflight-cache',createHash('sha256').update(JSON.stringify([classify.transport.provider,classify.transport.model,classify.transport.budget,state,questions])).digest('hex')+'.json')
   : undefined;
  let cached:GateClassifierResult|undefined;
  if (cachePath) {
@@ -446,7 +448,8 @@ export async function assessPreflight(t:any, classify:GateClassifier, opts:Prefl
  if (!error) {
   try { routing = routeTools(traitProbabilities); } catch { routing = null; }
  }
- const detail = clarifyDetail(state, contractPartVerdict(answers.contract_part));
+ const unclearElement = clear.verdict !== 'true' ? namedAssumptionElement(t, answers.assumption_part) : null;
+ const detail = unclearElement ? {part:{name:unclearElement.part,probability:assumptionPartChoice(answers.assumption_part)?.confidence ?? null},excerpt:unclearElement.text.slice(0,600),questions:[`What remains ambiguous or cannot be independently checked in ${unclearElement.id}: ${unclearElement.text.slice(0,600)}?`]} : clarifyDetail(state, contractPartVerdict(answers.contract_part));
  const assumption = assumptionAttention(t, answers.assumption_part);
  const attention = preflightAttention(error, frontier, clear, assumptions, routing, detail, assumption);
  const base = { attention, answers, confidence, usage, reportedProvider:result?.provider, reportedModel:result?.model };
