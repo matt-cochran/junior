@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-30
+
+### Fixed
+
+- Persist complete worker receipts before publishing terminal status so completed runs remain recoverable after a restart (#382).
+
 ## [0.28.0] - 2026-12-17
 
 ### Added
