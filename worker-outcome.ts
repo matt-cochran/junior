@@ -1,3 +1,4 @@
+import { writeJsonAtomic } from './atomic-json.ts';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { checkTiming } from './evidence-identity.ts';
 import { join, relative, basename } from 'node:path';
@@ -465,7 +466,7 @@ export async function finish(state:RunState):Promise<any> {
   }
   const checkpoint = reportCheckpoint(t, content, reportPath);
   const checkpointPath = join(dir, 'report-checkpoint.json');
-  writeFileSync(checkpointPath, JSON.stringify(checkpoint, null, 2));
+  writeJsonAtomic(checkpointPath, checkpoint);
   analysis = {...analysis, incomplete:true, checkpoint:checkpointPath, completedItems:checkpoint.completed, remainingItems:checkpoint.remaining};
  }
  ({status, workerError}=applyContractDowngrades(state, {status, workerError, analysis, reportPresent, prepareBrief, evidence}));
@@ -481,8 +482,6 @@ export async function finish(state:RunState):Promise<any> {
   if (bad) { status = 'needs_review'; jev!.enforced = true; }
  }
 
- emit(`finished ${status}`);
- finalizeHeartbeat(state, status);
  const billing=await captureRunBilling(state);
  const policy=verifyRunDataPolicy(state, billing);
  if (policy.violated) status='data_policy_violated';
@@ -491,6 +490,8 @@ export async function finish(state:RunState):Promise<any> {
   dataPolicyRecord:policy.record, adrGateIssues, dataPolicyIssues:policy.issues, prepareBrief, analysis});
  if (state.reportBudgetPlan) result.reportBudgetPlan=state.reportBudgetPlan;
  state.workerError=workerError; state.status=status; state.billing=billing;
- writeFileSync(join(dir,'result.json'),JSON.stringify(result,null,2));
+ writeJsonAtomic(join(dir,'result.json'),result);
+ finalizeHeartbeat(state, status);
+ emit(`finished ${status}`);
  return result;
 }
