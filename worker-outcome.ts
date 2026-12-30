@@ -1,3 +1,5 @@
+import type { RuntimeSnapshot } from './runtime-process.ts';
+import { writeJsonAtomic } from './atomic-json.ts';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { checkTiming } from './evidence-identity.ts';
 import { join, relative, basename } from 'node:path';
@@ -199,15 +201,15 @@ async function runImplementationGate(state:RunState, status:string, evidence:any
  return {status, gate:implementationAdrGate};
 }
 
-function finalizeHeartbeat(state:RunState, status:string):void {
- const {heartbeat, streamResult, runStartedAt} = state;
- // Finalize the shared runtime heartbeat with the terminal state.
- heartbeat.update({phase:'done', elapsedMs:runNow(state)-runStartedAt, remainingMs:Math.max(0, remainingMs(state))});
- if (status === 'ready_for_review' || status === 'simulation_passed') heartbeat.setState('ready_for_review',{stopReason:status==='simulation_passed'?'simulation_passed':'ready_for_review'});
- else if (status === 'interrupted') heartbeat.setState('interrupted',{interrupted:true, stopReason:'interrupted'});
- else if (status === 'deadline_exceeded') heartbeat.setState('deadline_exceeded',{deadlineExceeded:true, stopReason:'deadline_exceeded'});
- else if (streamResult?.timedOut) heartbeat.setState('tool_timed_out',{timedOut:true, stopReason:'tool_timed_out'});
- else heartbeat.setState('failed',{stopReason:status});
+function terminalHeartbeat(state:RunState, status:string):Partial<RuntimeSnapshot> {
+ const now=runNow(state);
+ const timing={phase:'done' as const, heartbeatAt:new Date(now).toISOString(), elapsedMs:now-state.runStartedAt,
+  remainingMs:Math.max(0, remainingMs(state))};
+ if (status === 'ready_for_review' || status === 'simulation_passed') return {...timing,state:'ready_for_review',stopReason:status};
+ if (status === 'interrupted') return {...timing,state:'interrupted',interrupted:true,stopReason:status};
+ if (status === 'deadline_exceeded') return {...timing,state:'deadline_exceeded',deadlineExceeded:true,stopReason:status};
+ if (state.streamResult?.timedOut) return {...timing,state:'tool_timed_out',timedOut:true,stopReason:'tool_timed_out'};
+ return {...timing,state:'failed',stopReason:status};
 }
 
 async function captureRunBilling(state:RunState):Promise<BillingCapture|undefined> {
@@ -465,7 +467,7 @@ export async function finish(state:RunState):Promise<any> {
   }
   const checkpoint = reportCheckpoint(t, content, reportPath);
   const checkpointPath = join(dir, 'report-checkpoint.json');
-  writeFileSync(checkpointPath, JSON.stringify(checkpoint, null, 2));
+  writeJsonAtomic(checkpointPath, checkpoint);
   analysis = {...analysis, incomplete:true, checkpoint:checkpointPath, completedItems:checkpoint.completed, remainingItems:checkpoint.remaining};
  }
  ({status, workerError}=applyContractDowngrades(state, {status, workerError, analysis, reportPresent, prepareBrief, evidence}));
@@ -481,8 +483,6 @@ export async function finish(state:RunState):Promise<any> {
   if (bad) { status = 'needs_review'; jev!.enforced = true; }
  }
 
- emit(`finished ${status}`);
- finalizeHeartbeat(state, status);
  const billing=await captureRunBilling(state);
  const policy=verifyRunDataPolicy(state, billing);
  if (policy.violated) status='data_policy_violated';
@@ -491,6 +491,10 @@ export async function finish(state:RunState):Promise<any> {
   dataPolicyRecord:policy.record, adrGateIssues, dataPolicyIssues:policy.issues, prepareBrief, analysis});
  if (state.reportBudgetPlan) result.reportBudgetPlan=state.reportBudgetPlan;
  state.workerError=workerError; state.status=status; state.billing=billing;
- writeFileSync(join(dir,'result.json'),JSON.stringify(result,null,2));
+ const terminal=terminalHeartbeat(state,status);
+ result.runtime={...result.runtime,...terminal};
+ writeJsonAtomic(join(dir,'result.json'),result);
+ heartbeat.update(terminal);
+ emit(`finished ${status}`);
  return result;
 }

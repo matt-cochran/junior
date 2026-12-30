@@ -1,3 +1,4 @@
+import { writeJsonAtomic } from './atomic-json.ts';
 // ---------------------------------------------------------------------------
 // `junior compute` local control-plane CLI.
 //
@@ -17,8 +18,8 @@
 // network or provider work.
 // ---------------------------------------------------------------------------
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
 import { isDirectEntry } from './cli-entry.ts';
 import {
   COMPUTE_CLI_SCHEMA,
@@ -105,13 +106,6 @@ function readJson(path: string): { found: boolean; value?: unknown } {
   if (!existsSync(path)) return { found: false };
   const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
   return { found: true, value };
-}
-
-function writeJsonAtomic(path: string, value: unknown): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
-  renameSync(tmp, path);
 }
 
 function commandOptions(command: string): readonly ComputeCliOption[] {

@@ -1,3 +1,4 @@
+import { writeJsonAtomic } from './atomic-json.ts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, rmdirSync } from 'node:fs';
 import { warmStart, type WarmStartResult } from './warm-start.ts';
 import type { AdmissionWait } from './admission.ts';
@@ -76,7 +77,7 @@ export function blockedResult(state:RunState, workerError:string, extra:any={}):
  emit('finished needs_review');
  const out:any={ id:t.id, simulated:mock, status:'needs_review', workerExitCode:null,
   workerError, checks:[], artifactDir:dir, runtime:heartbeat.snapshot(), lineage, ...extra };
- writeFileSync(join(dir,'result.json'),JSON.stringify(out,null,2));
+ writeJsonAtomic(join(dir,'result.json'),out);
  return out;
 }
 
@@ -424,7 +425,7 @@ function isolationSetupFailed(state:RunState, c:PreflightCtx, error:string):any 
  const out:any={ id:c.t.id, simulated:mock, status:'isolation_setup_failed', workerExitCode:null,
   workerError:error, checks:[], artifactDir:dir, runtime:heartbeat.snapshot(), lineage:c.lineage,
   sourceCwd, executionCwd:c.executionCwd, isolation:{mode:isolation, ...(c.worktreePath?{worktree:c.worktreePath}:{})} };
- writeFileSync(join(dir,'result.json'),JSON.stringify(out,null,2));
+ writeJsonAtomic(join(dir,'result.json'),out);
  return out;
 }
 
@@ -592,7 +593,7 @@ async function runClarification(state:RunState, c:PreflightCtx):Promise<any> {
     sourceCwd, executionCwd:c.executionCwd, isolation:isolationRecord(state, c),
     toolPlan: preparePlan, modelRouting:c.modelRoute,
     clarification:{ sessionId:batch.sessionId, round:batch.round, questions, artifactDir:batch.artifactDir } };
-   writeFileSync(join(dir,'result.json'),JSON.stringify(clarifyResult,null,2));
+   writeJsonAtomic(join(dir,'result.json'),clarifyResult);
    return clarifyResult;
  } catch (e) {
   if (e instanceof ClarificationConflict) return blockedResult(state, e.message);
