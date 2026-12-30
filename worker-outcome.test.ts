@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -135,6 +135,22 @@ test('the final heartbeat reports elapsed and remaining time from the run clock'
   await finish(state);
   const done = updates.find((u) => u.phase === 'done');
   assert.deepEqual({ elapsedMs: done.elapsedMs, remainingMs: done.remainingMs }, { elapsedMs: 1500, remainingMs: 58500 });
+});
+
+test('the terminal runtime state is published only after the restart receipt is readable', async (t) => {
+  const state = outcomeState();
+  t.after(() => rmSync(state.sourceCwd, { recursive: true, force: true }));
+  const terminalReceipts: string[] = [];
+  state.heartbeat.update = (patch: any) => {
+    if (patch.phase !== 'done') return;
+    const receipt = JSON.parse(readFileSync(join(state.dir, 'result.json'), 'utf8'));
+    assert.equal(receipt.runtime.state, patch.state);
+    terminalReceipts.push(receipt.status);
+  };
+
+  const result = await finish(state);
+
+  assert.deepEqual(terminalReceipts, [result.status]);
 });
 
 test('a run state without a clock falls back to the system clock', async () => {
