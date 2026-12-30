@@ -1,3 +1,4 @@
+import { writeJsonAtomic } from './atomic-json.ts';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findProfile } from './roster.ts';
@@ -96,7 +97,7 @@ export function settleModelApproval(state:RunState, c:PreflightCtx):any {
     sourceCwd, executionCwd:c.executionCwd, isolation:isolationRecord(state, c),
     modelRouting:c.modelRoute, modelApproval };
    if (mode !== 'off') out.jev=c.jev;
-   writeFileSync(join(dir,'result.json'),JSON.stringify(out,null,2));
+   writeJsonAtomic(join(dir,'result.json'),out);
    return out;
   }
  }
@@ -118,7 +119,7 @@ export async function applyDataPolicy(state:RunState, c:PreflightCtx):Promise<an
    workerError:policyPreflight.reason, checks:[], artifactDir:dir, runtime:heartbeat.snapshot(), lineage:c.lineage,
    sourceCwd, executionCwd:c.executionCwd, isolation:isolationRecord(state, c),
    modelRouting:c.modelRoute };
-  writeFileSync(join(dir,'result.json'),JSON.stringify(out,null,2));
+  writeJsonAtomic(join(dir,'result.json'),out);
   return out;
  }
  c.dataPolicy=policyPreflight.policy;
@@ -149,7 +150,7 @@ export async function runTicketGate(state:RunState, c:PreflightCtx):Promise<any>
     sourceCwd, executionCwd:c.executionCwd, isolation:isolationRecord(state, c),
     modelRouting:c.modelRoute, adrGate:gated.result.gate };
    if (mode !== 'off') out.jev=c.jev;
-   writeFileSync(join(dir,'result.json'),JSON.stringify(out,null,2));
+   writeJsonAtomic(join(dir,'result.json'),out);
    return out;
   }
   state.ticketGate={ ticketId:t.ticket, fromCache:gated.result.fromCache,
@@ -241,7 +242,7 @@ export function finalExternalContext(state:RunState, c:PreflightCtx):any {
     workerError:`external-context consent required: ${request.reason}`, checks:[], artifactDir:dir,
     runtime:heartbeat.snapshot(), lineage:c.lineage, sourceCwd, executionCwd:c.executionCwd, isolation:isolationRecord(state, c),
     modelRouting:c.modelRoute, externalContext:c.externalContext, externalContextConsent:request };
-   writeFileSync(join(dir,'result.json'),JSON.stringify(out,null,2));
+   writeJsonAtomic(join(dir,'result.json'),out);
    return out;
   }
  }
@@ -315,7 +316,7 @@ export function enforcePreflightGate(state:RunState, c:PreflightCtx):any {
    checks:[], artifactDir:dir, jev, workflow:c.decision, templates:c.templates, runtime:heartbeat.snapshot(), lineage:c.lineage,
    sourceCwd, executionCwd:c.executionCwd, isolation:isolationRecord(state, c),
    toolPlan: jev!.preflight?.attention?.toolPlan ?? null, modelRouting:c.modelRoute };
-  writeFileSync(join(dir,'result.json'),JSON.stringify(blockedResult,null,2));
+  writeJsonAtomic(join(dir,'result.json'),blockedResult);
   return blockedResult;
  }
  return undefined;
@@ -431,6 +432,6 @@ export function settleBudgetApproval(state:RunState, c:PreflightCtx):any {
   sourceCwd, executionCwd:c.executionCwd, isolation:isolationRecord(state, c),
   modelRouting:c.modelRoute, budgetApproval:request, policyEvents:state.policyEvents };
  if (mode !== 'off') out.jev=c.jev;
- writeFileSync(join(dir,'result.json'),JSON.stringify(out,null,2));
+ writeJsonAtomic(join(dir,'result.json'),out);
  return out;
 }
