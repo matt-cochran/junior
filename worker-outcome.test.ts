@@ -141,8 +141,10 @@ test('the terminal runtime state is published only after the restart receipt is 
   const state = outcomeState();
   t.after(() => rmSync(state.sourceCwd, { recursive: true, force: true }));
   const terminalReceipts: string[] = [];
-  state.heartbeat.setState = () => {
+  state.heartbeat.update = (patch: any) => {
+    if (patch.phase !== 'done') return;
     const receipt = JSON.parse(readFileSync(join(state.dir, 'result.json'), 'utf8'));
+    assert.equal(receipt.runtime.state, patch.state);
     terminalReceipts.push(receipt.status);
   };
 
